@@ -1,0 +1,5 @@
+google-genai>=2.3.0
+aiohttp>=3.10.0
+yandex-music>=2.2.0
+vosk>=0.3.45
+livekit>=1.0.0

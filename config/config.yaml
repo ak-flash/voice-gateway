@@ -17,9 +17,11 @@ audio:
   duck_level: 0.04          # громкость музыки на время TTS
 
 host:
-  mode: mock                # mock | ipc
+  mode: mock                # mock | ipc | vosk (baseline/тесты)
   socket: /run/voice-gateway/gigaedge.sock
   startup_timeout_s: 30
+  vosk_model_dir: ./models/vosk-model-small-ru-0.22
+  vosk_wake_words: []       # например ["гига ёж"]; пусто = принимать любую речь
 
 llm:
   enabled: false

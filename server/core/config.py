@@ -41,9 +41,11 @@ class AudioConfig:
 
 @dataclass
 class HostConfig:
-    mode: str = "mock"  # mock | ipc
+    mode: str = "mock"  # mock | ipc | vosk (baseline/test)
     socket: str = "/run/voice-gateway/gigaedge.sock"
     startup_timeout_s: float = 30.0
+    vosk_model_dir: str = "./models/vosk-model-small-ru-0.22"
+    vosk_wake_words: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass
@@ -100,10 +102,15 @@ class Config:
             raise ConfigError("GigaEdge graph A требует тик ровно 50 мс = 800 сэмплов")
         if self.audio.input_rate != 16000:
             raise ConfigError("Входной rate должен быть 16000 Гц")
-        if self.host.mode not in ("mock", "ipc"):
-            raise ConfigError(f"GIGAEDGE_HOST_MODE должен быть mock или ipc, получено {self.host.mode}")
+        if self.host.mode not in ("mock", "ipc", "vosk"):
+            raise ConfigError(f"GIGAEDGE_HOST_MODE должен быть mock, ipc или vosk, получено {self.host.mode}")
         if self.host.mode == "ipc" and not self.host.socket:
             raise ConfigError("GIGAEDGE_HOST_SOCKET обязателен в режиме ipc")
+        if self.host.mode == "vosk":
+            if not self.host.vosk_model_dir:
+                raise ConfigError("VOSK_MODEL_DIR обязателен в режиме vosk")
+            if not Path(self.host.vosk_model_dir).is_dir():
+                raise ConfigError(f"VOSK_MODEL_DIR не найден: {self.host.vosk_model_dir}")
         if self.llm.timeout_s <= 0:
             raise ConfigError("LLM_TIMEOUT_S должен быть > 0")
         if self.llm.enabled and not self.llm.api_key:
@@ -189,6 +196,12 @@ def load_config(
                 mode=str(_get(e, "GIGAEDGE_HOST_MODE", host_b.get("mode", "mock"))).lower(),
                 socket=str(_get(e, "GIGAEDGE_HOST_SOCKET", host_b.get("socket", "/run/voice-gateway/gigaedge.sock"))),
                 startup_timeout_s=float(_get(e, "GIGAEDGE_STARTUP_TIMEOUT_S", host_b.get("startup_timeout_s", 30.0))),
+                vosk_model_dir=str(_get(e, "VOSK_MODEL_DIR", host_b.get("vosk_model_dir", "./models/vosk-model-small-ru-0.22"))),
+                vosk_wake_words=tuple(
+                    w.strip()
+                    for w in str(_get(e, "VOSK_WAKE_WORDS", "")).split(",")
+                    if w.strip()
+                ) or tuple(host_b.get("vosk_wake_words") or ()),
             ),
             llm=LlmConfig(
                 enabled=_bool(_get(e, "LLM_ENABLED", llm_b.get("enabled", False))),

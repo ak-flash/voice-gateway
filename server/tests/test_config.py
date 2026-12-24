@@ -19,7 +19,7 @@ def test_allow_insecure_dev():
     ({"WS_PORT": "8765", "HEALTH_PORT": "8765"}, "различаться"),
     ({"AUDIO_TICK_MS": "40"}, "50 мс"),
     ({"AUDIO_INPUT_RATE": "8000"}, "16000"),
-    ({"GIGAEDGE_HOST_MODE": "bad"}, "mock или ipc"),
+    ({"GIGAEDGE_HOST_MODE": "bad"}, "mock, ipc или vosk"),
     ({"LLM_ENABLED": "true", "OPENAI_API_KEY": ""}, "OPENAI_API_KEY"),
     ({"LLM_TIMEOUT_S": "0"}, "LLM_TIMEOUT_S"),
 ])

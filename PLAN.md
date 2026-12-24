@@ -368,7 +368,7 @@ SLO записаны, `docker compose up` поднимает gateway с `/health
 - [x] 2.2.1 Подготовить graph A: `offline_assistant` с `config_function_calling_stub.yaml` (без LLM/MCP), оверлей конфигов в репо; зафиксировать порты/изменения относительно HF в `docs/graphs.md`.
 - [ ] 2.2.2 Подключить `spotter` (TFLite, «Гига Ёж»), `asr` (GigaAM v4 int8), `eou` (ONNX); проверить 50-мс тики и отсутствие `arecord`.
 - [ ] 2.2.3 Пробросить `user_query_text` и события сессии (`STARTED`, `REPLY`) в gateway; текст команды без wake word; выключить `local_debug_enabled`/`debug_dump_prompt`.
-- [ ] 2.2.4 Проверить wake word и ASR на корпусе через `--wav`: WER, latency, RTF, CPU/RAM; замерить в `docs/asr-benchmark.md` против SLO из этапа 0.
+- [ ] 2.2.4 Проверить wake word и ASR на корпусе через `--wav`: WER, latency, RTF, CPU/RAM; замерить в `docs/asr-benchmark.md` против SLO из этапа 0; прогнать Vosk baseline (`scripts/vosk_benchmark.py`) и сравнить WER с GigaAM v4.
 - [ ] 2.2.5 Тест конца фразы: тишина, короткая речь, пауза, шум, обрыв; таймауты сессии не ломают тик.
 - [ ] 2.2.6 Интегрировать AEC3 (`server/aec.py`) перед подачей в граф; замерить эхо/ложные срабатывания при музыке.
 - [ ] 2.2.7 Отдельный тест spotter при играющей музыке/радио (речь в эфире как ложный wake word): замер ложных срабатываний, подбор порога/ducking; зафиксировать решение.

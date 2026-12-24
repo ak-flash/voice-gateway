@@ -30,6 +30,10 @@
   без токена — DISABLED/DEGRADED, остальной контур работает.
 - **Общие вопросы:** только внешний OpenAI-совместимый LLM; без ключа — понятный текстовый отказ.
 - **TTS:** GigaEdge VITS для всех ответов; при ошибке/таймауте — текстовый fallback. Piper исключён из MVP.
+- **Vosk:** добавлен как baseline/offline-ASR для сравнения с GigaAM v4 (`GIGAEDGE_HOST_MODE=vosk`,
+  `server/providers/asr_vosk.py`, `server/adapters/vosk_host.py`, `scripts/vosk_benchmark.py`);
+  в production-контуре MVP основным ASR остаётся GigaAM v4 в `giga-edge-host`. Модель
+  `vosk-model-small-ru-0.22` в `models/` (не коммитится).
 - **Текстовая доставка:** `/last` (opt-in), лог info без текста фраз, HA event/notify по конфигу; при
   недоступном TTS ответ не теряется.
 - **HA:** ≥ 2026.9, MCP `/api/mcp/assist`, exposed Assist-сущности — первичный allowlist; опасные домены
@@ -74,3 +78,8 @@
 - Compose/Dockerfile/Makefile подготовлены, `docker compose config` валиден; запуск контейнеров
   не проверялся (нет docker daemon на рабочей станции).
 - Оверлей сохраняет ранее заполненный `current_room` при повторном применении (тест).
+- Vosk baseline: провайдер/хост/CLI/конфиг (`GIGAEDGE_HOST_MODE=vosk`, `VOSK_MODEL_DIR`,
+  `VOSK_WAKE_WORDS`), 9 тестов (fake Vosk, включая E2E WS и WER); реальная модель
+  `vosk-model-small-ru-0.22` проверена smoke-прогоном на 4 тестовых WAV (загрузка/транскрипция без
+  ошибок, речи в файлах нет). WER-замер на речевом корпусе и сравнение с GigaAM v4 — после записи
+  корпуса и сборки host (задача 2.2.4).

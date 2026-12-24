@@ -124,6 +124,13 @@ class Gateway:
             self.host = host
         elif config.host.mode == "mock":
             self.host = MockGigaEdgeHost()
+        elif config.host.mode == "vosk":
+            from server.adapters.vosk_host import VoskHost
+
+            self.host = VoskHost(
+                config.host.vosk_model_dir,
+                wake_words=config.host.vosk_wake_words,
+            )
         else:
             self.host = GigaEdgeIpcHost(config.host.socket)
         self._wire_host_callbacks()

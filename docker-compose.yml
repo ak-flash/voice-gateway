@@ -30,6 +30,8 @@ services:
       HEALTH_PORT: "8080"
       GIGAEDGE_HOST_MODE: ${GIGAEDGE_HOST_MODE:-ipc}
       GIGAEDGE_HOST_SOCKET: /run/voice-gateway/gigaedge.sock
+      VOSK_MODEL_DIR: ${VOSK_MODEL_DIR:-/models/vosk-model-small-ru-0.22}
+      VOSK_WAKE_WORDS: ${VOSK_WAKE_WORDS:-}
       YANDEX_MUSIC_TOKEN: ${YANDEX_MUSIC_TOKEN:-}
       LLM_ENABLED: ${LLM_ENABLED:-false}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}

@@ -3,7 +3,7 @@
 Статус: выполняется по мере реализации. Дата локального прогона: 2026-12-24.
 
 ## Что проверено локально
-- `python -m pytest server/tests -q`: **79 passed** (Python 3.13, `.venv`).
+- `python -m pytest server/tests -q`: **88 passed** (Python 3.13, `.venv`).
   - конфиг/валидация/маскирование секретов; реестр модулей и изоляция ошибок;
   - ребуфер: 50 мс → 800 сэмплов float32, compat 40 мс, переполнение/drop oldest, underrun,
     timestamp/seq gaps, WS v1/legacy-кадры, ошибки длины/версии/тега;
@@ -24,7 +24,9 @@
     (text_request/assistant_result, unknown_function, TTS 4×1600 float32 + binary, audio 1 с →
     `STARTED`/`query_text`/`REPLY`, voice_played, bad handshake, перезапуск host и reconnect);
   - overlay конфигов: deep merge, сохранение ключей/`current_room`, `local_debug_enabled: false`,
-    `debug_dump_prompt: false`, stub-графы; журнал SQLite: только метаданные, retention, backup/restore.
+    `debug_dump_prompt: false`, stub-графы; журнал SQLite: только метаданные, retention, backup/restore;
+  - Vosk baseline: `VoskAsr` (PCM16/WAV/wake filter/WER), `VoskHost` E2E по WS (`GIGAEDGE_HOST_MODE=vosk`),
+    валидация `VOSK_MODEL_DIR`/`VOSK_WAKE_WORDS` (fake Vosk).
 - Smoke `scripts/ws_test_client.py` на запущенном gateway (mock): stream 50 мс, `--bad-token` → 401,
   `--second-client` → 409, `--huge-frame` → 1009, `--bad-frame` → 1002, `--disconnect-after` →
   reconnect/session_id `s1`, `--text "пауза"` → ответ/TTS.
@@ -33,6 +35,9 @@
 - Go-агент: временный Go 1.24.0 (`/tmp/opencode/go`): `gofmt`, `go vet ./...`, `go test ./...` — OK
   (map кнопок, ducking, LED, epoch voice, 50 мс кадры, WS v1); собраны `agent-amd64` и `agent-arm64`
   (`CGO_ENABLED=0`, 8.0/7.6 МБ). Подключение к колонке/поток с `.30` не проверялось.
+- Vosk реальная модель `vosk-model-small-ru-0.22` (`vosk==0.3.45`, Python 3.13): загрузка и
+  `scripts/vosk_benchmark.py` на 4 синтетических WAV — OK (пустой текст ожидаем; latency 0.24–0.46 с,
+  RTF 0.13–0.46, не `.30`); речевые WAV/WER против GigaAM не проверялись.
 - `WS_TOKEN=test docker compose config` — exit 0 (валидный Compose); `docker compose up` не запускался.
 
 ## Что не проверено (нужны доступы/железо)

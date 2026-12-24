@@ -13,7 +13,8 @@ WebSocket → локальный стек GigaEdge SDK (wake word, ASR, EOU, TTS
 - `giga-edge-host/` — C++17 host графов GigaEdge по IPC v1 (сейчас stand-in IPC-сервер и каркас
   CMake; реальный SDK-движок подключается после сборки SDK, см. `giga-edge-host/README.md`).
 - `config/` — `config.yaml`, оверлей графов `config/overlay/`, `models.lock` с ревизиями/хэшами моделей.
-- `scripts/` — `apply_overlay.py`, `gen_models_lock.py`, `make_test_wavs.py`, `ws_test_client.py`.
+- `scripts/` — `apply_overlay.py`, `gen_models_lock.py`, `make_test_wavs.py`, `ws_test_client.py`,
+  `vosk_benchmark.py` (baseline Vosk для сравнения с GigaAM v4).
 - `docs/` — решения, протоколы WS/IPC, проверки HA/музыки/лицензий, SLO, приёмка.
 - `tests/` — обезличенный корпус фраз и тестовые WAV.
 
@@ -33,6 +34,22 @@ health/metrics — `:8080/health`, `/ready`, `/metrics`, `/last` (opt-in).
 
 Текстовый сток: `/last` по умолчанию выключен (`LAST_TEXT_ENABLED=true` включает); лог info пишет
 только источник и длину без фраз; HA notify включается `HA_NOTIFY_ENABLED=true` + `HA_URL`/`HA_TOKEN`.
+
+## Vosk baseline (тесты без GigaEdge SDK)
+
+Для локального сквозного тестирования и будущего сравнения WER с GigaAM v4 добавлен Vosk
+(`GIGAEDGE_HOST_MODE=vosk`): ASR — реальный Vosk, HA/TTS — mock-заглушки.
+```bash
+.venv/bin/pip install -r server/requirements.txt
+mkdir -p models
+curl -L -o /tmp/vosk-model-small-ru-0.22.zip \
+  https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
+unzip -q /tmp/vosk-model-small-ru-0.22.zip -d models/
+# бенчмарк по WAV 16 кГц моно PCM16 (эталон — одноимённый .txt рядом с WAV):
+.venv/bin/python scripts/vosk_benchmark.py --model models/vosk-model-small-ru-0.22 --wav-dir tests/data
+# gateway с Vosk: WS_TOKEN=test GIGAEDGE_HOST_MODE=vosk VOSK_MODEL_DIR=./models/vosk-model-small-ru-0.22 .venv/bin/python -m server.app
+```
+Подробнее и фактические замеры — `docs/asr-benchmark.md`. В production MVP ASR — GigaAM v4 в `giga-edge-host`.
 
 ## GigaEdge SDK, модели и host на `.30`
 1. Собрать SDK pinned commit `2b6ffad3c4f07be7a1447f267c1e12009698c6eb` пресетом `offline_assistant`

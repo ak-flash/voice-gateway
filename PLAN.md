@@ -1,11 +1,13 @@
 # План: голосовой ассистент на сервере AMD 4500U (Ubuntu x86_64)
 
-> Задача: по сети получать аудиопоток с умной колонки, транскрибировать, отправлять в MCP Home Assistant
-> или в API нейросетей. Основа — идеи из `https://github.com/Pavel-Danilin/takt-speaker` (автор Pavel-Danilin,
-> TAKT Speaker; ссылка `takt-f6d30798` из сообщения — это тот же проект с YouTube-трекингом).
+> Задача: по сети получать аудиопоток с умной колонки, распознавать речь, выполнять команды
+> Home Assistant и Яндекс Музыки, отвечать голосом и обрабатывать общие вопросы через внешний LLM.
+> Основа транспорта и агента — идеи из `https://github.com/Pavel-Danilin/takt-speaker`.
+> Локальный voice-стек — [GigaEdge SDK](https://github.com/salute-developers/giga-edge-sdk) (C++17, MIT).
 >
-> **Уточнение пользователя:** Home Assistant — обязателен; Яндекс Музыка — обязательна; TTS — обязателен (Piper);
-> ASR/TTS локально, общие вопросы — облачный LLM.
+> **Обязательные требования:** Home Assistant; Яндекс Музыка; TTS локально; ASR локально;
+> HA-команды и музыка — локально; общие вопросы — внешний OpenAI-совместимый LLM;
+> колонка Xiaomi Mi Smart Speaker AS09A/L09G с root/SSH; текстовый fallback.
 
 ---
 
@@ -13,418 +15,420 @@
 
 | Узел | Роль | Статус |
 |---|---|---|
-| `192.168.1.30` DockerUbuntu-VM | наш хост: 4 ядра (AMD Ryzen 4500U), 16 ГБ RAM, Ubuntu, Docker + Dockge + RunTipi, Tailscale `100.64.0.7` | работает |
-| `192.168.1.33` HASSio-VM | Home Assistant (`:8123`, отвечает 200, `/api/mcp/assist` → 401 без токена) | работает |
+| `192.168.1.30` DockerUbuntu-VM | хост: 4 ядра (AMD Ryzen 4500U), 16 ГБ RAM, Ubuntu, Docker + Dockge + RunTipi, Tailscale `100.64.0.7` | работает |
+| `192.168.1.33` HASSio-VM | Home Assistant (`:8123`, `/api/mcp/assist` → 401 без токена) | работает |
 | `192.168.1.35` FileServer-VM | файловый сервер | — |
-| прокси | `gost` на `192.168.1.30:8888` (если нужен выход в API нейросетей) | работает |
+| прокси | `gost` на `192.168.1.30:8888` (выход в API нейросетей) | работает |
 
 Ключевые ограничения хоста:
-- нет GPU (VGA Renoir — Vega, но CUDA нет);
-- нет `/dev/snd` (звука на хосте нет — нужен только сетевой аудиовход);
-- 4 ядра / 16 ГБ RAM — хватает на ASR + LLM-функции (и даже на LLM 3–4B в int4, если захочется).
+- нет GPU (Vega, CUDA нет) — всё Inference на CPU;
+- нет `/dev/snd` — звук только через сетевой транспорт колонки;
+- 4 ядра / 16 ГБ RAM — GigaEdge-модели занимают ~1 ГБ RAM, запас есть;
+- сборка GigaEdge SDK долгая (зависимости ~30 мин), CMake ≥ 3.26, GCC 11+.
 
 ---
 
 ## 1. Что берём из takt-speaker и что меняем
 
 **Берём (готовое, Go + Python, MIT):**
-- `agent/audio.go` — захват 16 кГц моно s16le через PulseAudio (`parecord`), чанки по 40 мс; передача PCM по WebSocket
-  (`agent/main.go`: бинарные кадры с тегом `0x01` = MIC, `0x04` = MIC+ref для AEC3).
-- `server/aec.py` — эхоподавление WebRTC AEC3 (3-канальный `mics_loopback`: микрофон + референс динамика).
-  Нужно, если колонка одновременно играет музыку/отвечает и слушает комнату.
-- `server/wakeword.py` — wake-word Vosk + офлайн-роутер команд (`тише/громче/пауза/...`) за 0 ₽.
-- `server/server.py` — aiohttp-сервер: WebSocket `/ws`, `/health`, управление музыкой/таймерами; использовать как источник поведения, но переносить бизнес-логику в разделённые модули, не наращивать монолит.
-- `ROADMAP.md` — этапы автора (автономная прошивка, локальный LLM, Home Assistant — у нас уже есть).
+- `agent/` — Go-агент на колонке: захват PCM 16 кГц моно s16le через PulseAudio (`parecord`),
+  `mic+ref` для AEC, приём ответа/музыки и воспроизведение (`pacat`), reconnect, LED/кнопки
+  (в MVP — по остаточному принципу).
+- `server/server.py` — aiohttp-сервер: WS `/ws`, `/health`, управление музыкой и сессиями;
+  источник поведения, но бизнес-логика выносится в модули.
+- `server/music.py` — Яндекс Музыка (поиск, поток через ffmpeg, pause/resume/next/volume, радио).
+- `server/aec.py` — WebRTC AEC3 (3-канальный `mics_loopback`), оставляем как входной эхоподавитель
+  перед GigaEdge; альтернатива — `enhance` из GigaEdge (проверить на этапе 2).
+- `server/wakeword.py` — набор локальных фраз управления музыкой/громкостью (правила остаются,
+  wake word заменяется GigaEdge spotter).
 
-**Заменяем/адаптируем:**
-- `gemini_live.py` (Gemini Live) → независимый пайплайн ASR → intent/router → HA или LLM-провайдер; Gemini можно оставить только как необязательный адаптер.
-- Яндекс Музыку не выбрасываем: она обязательна по требованиям. Сохраняем интеграцию и локальные команды управления музыкой; радио — опционально.
-- TTS нужен в MVP и делается локально: базовый провайдер — Piper (ONNX, CPU); облачный TTS не используем. При ошибке/таймауте TTS остаётся текстовый ответ; GigaEdge TTS/Silero — возможные альтернативы за тем же интерфейсом после MVP.
-- Захват кнопок/LED колонки — вне MVP, если не понадобится для управления или диагностики.
+**Заменяем на GigaEdge SDK:**
+- Vosk wake-word и Vosk/Silero ASR → GigaEdge spotter (TFLite, «Гига Ёж»), GigaAM v4 ASR (ONNX),
+  EOU (ONNX).
+- Piper TTS → GigaEdge TTS (VITS, ONNX, 2 русских голоса). Piper исключён из плана MVP.
+- Собственный HA MCP/REST адаптер → модуль `smart_home_ha` + `mcp_http` (HA ≥ 2026.9,
+  `/api/mcp/assist`, exposed Assist-сущности).
+- Собственный function-calling роутер → локальный GigaEdge-LLM `function_calling.gguf`
+  для HA-команд; **вне** его области — Яндекс Музыка и общие вопросы.
+- `gemini_live.py` → внешний OpenAI-совместимый LLM только для общих вопросов; Gemini — опционально.
+
+**Оставляем в Python `voice-gateway`:**
+- WebSocket-транспорт колонки, ребуфер 40 мс → 50 мс, сессии и оркестрация;
+- intent-router и разграничение областей: HA / музыка / общий вопрос / неизвестно;
+- Яндекс Музыка, внешний LLM, текстовая доставка, хранение метаданных, health/metrics;
+- AEC (до подтверждения GigaEdge Enhance) и ресемплинг TTS 24 кГц → канал колонки.
+
+**Вне MVP:** диктовка, заметки, таймеры, сохранение транскриптов, админка, локальная LLM
+для общих вопросов, альтернативные TTS, кнопки/LED колонки.
 
 ---
 
-## 1a. Зафиксированные решения (22.12.2026)
+## 1a. Зафиксированные решения (24.12.2026)
 
-- **Колонка:** Xiaomi Mi Smart Speaker AS09A/L09G, root/SSH есть → используем `agent/` из takt-speaker (arm64, PulseAudio `mics_loopback`), адаптируем под режим capture-only.
-- **TTS:** нужен в MVP; локальный Piper (CPU/ONNX). Облачный TTS не используем; при ошибке — текстовый fallback.
-- **Локальность и LLM:** ASR и TTS работают локально; HA-команды и Яндекс Музыка — через локальный роутер и прямые интеграции; общие вопросы — через внешний OpenAI-совместимый LLM API. Без внешнего ключа общие вопросы недоступны, остальное продолжает работать. Локальная LLM — опция после MVP.
-- **Home Assistant:** версия ≥ 2026.9, long-lived token и список exposed-сущностей есть → основной путь MCP `/api/mcp/assist` (проверить фактический endpoint на этапе 0), REST `/api/services` — fallback.
-- **Объём MVP:** HA-команды, Яндекс Музыка, общие вопросы через LLM, голосовой ответ Piper + текст, базовая наблюдаемость и эксплуатация. Диктовка, заметки, таймеры и сохранение транскриптов в файл — вне MVP (опции после MVP).
-- **Резервный источник звука:** не требуется, пока доступ к колонке есть; отдельный микрофон или браузерный клиент остаётся запасным вариантом в §8.
+- **Локальный voice-стек:** GigaEdge SDK — основной источник wake word, ASR, EOU и TTS.
+  SDK pinned commit и собранный host-бинарник `giga-edge-host` в Docker-образе.
+- **Граница C++/Python:** Python `voice-gateway` — оркестратор, транспорт и интеграции;
+  C++ `giga-edge-host` — графы GigaEdge, модели и MCP HA. Связь — локальный IPC (Unix socket,
+  JSON-строки + бинарные аудиокадры) с версионированным протоколом.
+- **GigaEdge-LLM:** только function calling для Home Assistant (музыку, дату, громкость и общие
+  вопросы эта модель не поддерживает — это зафиксировано в SDK).
+- **Яндекс Музыка:** обязательный Python-модуль, прямые команды и прямой API, мимо LLM.
+- **Общие вопросы:** внешний OpenAI-совместимый API; без ключа — понятный отказ, остальное работает.
+- **TTS:** GigaEdge TTS (VITS) для всех голосовых ответов; при ошибке/таймауте — текстовый fallback.
+- **Колонка:** Xiaomi Mi Smart Speaker AS09A/L09G, root/SSH; транспорт WS, 16 кГц моно MIC,
+  воспроизведение 24/48 кГц; агент только в `/data/ai-speaker/`.
+- **HA:** версия ≥ 2026.9; основной путь MCP `/api/mcp/assist`; сущности ограничиваются exposure
+  Assist; опасные действия — подтверждение в gateway.
+- **AEC:** начинаем с существующего `server/aec.py`; GigaEdge Enhance — кандидат на замену
+  после замера CPU/ERLE и задержки.
+- **Сборка:** Linux x86_64, пресет `offline_assistant` с дополнительными модулями по мере
+  необходимости (`enhance` — опционально); сторонние лицензии и `NOTICE` проверить до production.
+- **Хранение:** SQLite + JSONL; сырое аудио по умолчанию не пишется; тексты транскриптов — opt-in.
 
 ---
 
 ## 2. Целевая архитектура
 
-```
-┌──────────────┐   Wi-Fi/LAN    ┌──────────────────────────────────────────────┐
-│ Колонка      │  WS /audio  ──▶│  voice-gateway (192.168.1.30, Docker)        │
-│ Xiaomi AS09A/ │  PCM16k mono   │                                              │
-│ L09G (root)   │◀── ответ/TTS──│  AEC3 ─▶ VAD ─▶ ASR ─▶ (маршрутизатор)       │
-└──────────────┘                │                              │               │
-                                │              ┌───────────────┼─────────────┐ │
-                                │              ▼               ▼             ▼ │
-                                │         MCP Home Assistant  LLM-API (OpenAI/ │
-                                │         /api/mcp/assist      Anthropic)      │
-                                └──────────────────────────────────────────────┘
-```
-
-Развёртывание — Docker Compose в `~/homelab/voice-assistant/`. На MVP это один deployable `voice-gateway`; внутри — модули с явными контрактами. Не дробить систему на микросервисы до появления потребности в независимом масштабировании.
-
-Компоненты и границы:
-
-Поток: audio-ingest → audio transport → (AEC) → VAD/EOU → ASR → transcript/event → intent router → capability/provider → response → (TTS/audio output).
-
-1. **`audio-ingest`** — Go-клиент из `agent/`, режим только захвата, без LED/кнопок. WebSocket-протокол версионирован: тип кадра, codec, sample rate, channels, sequence/timestamp; ограничение размера, heartbeat, reconnect/backoff и аутентификация.
-2. **`voice-gateway`** — Python 3.12 + aiohttp: соединения/сессии и orchestration pipeline; не содержит бизнес-логику конкретных интеграций.
-3. **Audio/ASR modules** — AEC опционально, VAD + EOU, интерфейс ASR provider. Начать с Vosk small-ru (потоковый и офлайн); GigaAM v4/ONNX оставить альтернативой после сравнительного бенчмарка на реальных фразах и CPU.
-4. **`intent-router`** — преобразует транскрипт в типизированный intent: локальная команда, музыка, HA, общий запрос, неизвестно (диктовка/заметка — зарезервированный тип вне MVP). Правила сначала простые и тестируемые; LLM не получает право напрямую выполнять произвольные действия.
-5. **`capabilities` / интеграции** — независимые модули; в MVP входят `home_assistant` и `yandex_music`, после MVP — `timers`, `notes`. Каждый объявляет конфигурацию, intents/tools, health и async-функции `setup/start/stop`; реестр проверяет дубликаты и зависимости. Падение одной интеграции не останавливает сервер.
-6. **`home_assistant`** — отдельный адаптер к MCP HTTP: HA ≥ 2026.9, токен и список exposed-сущностей подтверждены. Основной путь — `POST /api/mcp/assist` (`tools/list`, `tools/call`), allowlist exposed-сущностей и подтверждения опасных действий; проверить фактический endpoint на этапе 0; REST `/api/services` — fallback.
-7. **`yandex_music`** — обязательная capability: поиск/воспроизведение, pause/resume/next/volume. Изолировать токен и состояние; проверить API/библиотеку и восстановление после истечения токена.
-8. **`llm-router`** — provider-интерфейс для внешнего OpenAI-совместимого API (общие вопросы) и отдельного Anthropic adapter (§4a); выбор провайдера по конфигурации и политике приватности. Локальный GigaEdge-LLM — опциональный provider после MVP.
-9. **`storage`** — SQLite для настроек, метаданных и (после MVP) опциональных текстовых транскриптов/заметок; миграции схемы, retention и отключаемое логирование. Сырой PCM не сохранять по умолчанию.
-10. **`tts` / output** — взаимозаменяемый TTS-интерфейс и аудиовывод; базовый провайдер Piper (локально) входит в MVP, при ошибке/таймауте остаётся текстовый ответ.
-
-Предлагаемая структура Python-пакета (названия ориентировочные):
-
 ```text
-server/
-  app.py                 # composition root, создание приложения
-  core/                  # contracts, events, config, errors, lifecycle
-  pipeline/              # audio → vad → asr → intent → response
-  modules/
-    home_assistant/        # MVP
-    yandex_music/          # MVP
-    timers/                # после MVP
-    notes/                 # после MVP
-  providers/
-    asr/                  # vosk.py, gigaam.py
-    llm/                  # openai_compatible.py, anthropic.py, local.py (опц.)
-    tts/                  # piper.py (MVP), ...
-  adapters/               # websocket protocol, sqlite, metrics
-  tests/
+┌──────────────┐   WS /audio (PCM 16k mono, 40 мс)   ┌──────────────────────────────────────────┐
+│ Колонка      │ ────────────────────────────────────▶ │  voice-gateway (Python 3.12, aiohttp)    │
+│ Xiaomi AS09A │                                       │  1. WS-приём/отдача, ребуфер 40→50 мс     │
+│ L09G (root)  │ ◀── voice/music/clear (24/48 кГц) ──── │  2. AEC3 → PCM float32 50 мс             │
+└──────────────┘                                       │  3. intent-router                         │
+                                                       │  4. yandex_music        ──▶ Яндекс API   │
+                                                       │  5. external LLM        ──▶ OpenAI API   │
+                                                       │  6. giga-edge client (Unix socket)       │
+                                                       └───────────────┬──────────────────────────┘
+                                                                       │ IPC
+                                                                       ▼
+                                                     ┌──────────────────────────────────────────┐
+                                                     │  giga-edge-host (C++17, GigaEdge SDK)     │
+                                                     │  graph A: spotter → EOU → ASR → query     │
+                                                     │  graph B: text → FC LLM → MCP HA → reply  │
+                                                     │  graph C: text → VITS TTS → PCM 24k       │
+                                                     └───────────────┬──────────────────────────┘
+                                                                     │ MCP HTTP /api/mcp/assist
+                                                                     ▼
+                                                              Home Assistant ≥ 2026.9
 ```
 
-Подключение — явным реестром/конфигом; динамические внешние плагины не нужны в MVP. Контракты — typed input/output через `Protocol`, asyncio, таймауты и cancellation; модули не импортируют внутренности друг друга. Использовать типизированные сообщения `TranscriptReady`, `IntentDetected`, `ActionRequested`, `ActionCompleted`; отдельный event bus добавлять только если прямых async-контрактов станет недостаточно.
+Поток:
+1. Колонка → WS → `voice-gateway` → ребуфер 50 мс → (AEC) → `giga-edge-host`.
+2. GigaEdge graph A: wake word, EOU, ASR; наружу отдаёт `user_query_text` и события сессии.
+3. `intent-router` классифицирует текст:
+   - **HA** → graph B (GigaEdge-LLM + `smart_home_ha` MCP) → ответ и текст для TTS;
+   - **музыка** → `yandex_music` → PCM в колонку;
+   - **общий вопрос** → внешний LLM → текст ответа;
+   - **неизвестно** → уточнение / текстовый fallback.
+4. Ответ любого источника → graph C (GigaEdge TTS) → PCM 24 кГц → ресемплинг → WS `frameVoice`.
+5. Текст ответа всегда доступен как fallback: лог/клиент/HA-уведомление.
 
-Порты: `8765` (WS audio), `8080` (health/readiness/metrics, admin только при включённой аутентификации). Bind/firewall ограничить LAN (`192.168.1.0/24`) и при необходимости Tailscale.
+Важно: GigaEdge-LLM не используется для музыки и общих вопросов. Graph B включается только
+после классификатора HA; ASR-текст попадает туда как `debug_text` + `manual_activation`, чтобы не
+дублировать распознавание и не давать модели самой решать, что она «не умеет музыку».
+
+Развёртывание: Docker Compose на `.30`, контейнер `voice-gateway` с встроенным `giga-edge-host`
+или два контейнера в одной сети. Модели монтируются read-only из тома `models/`.
 
 ---
 
-## 3. Стек (рекомендация)
+## 3. Стек
 
 | Слой | Выбор | Почему |
 |---|---|---|
-| Язык агента на колонке | **Go** (gorilla/websocket) | как в takt-speaker; статический бинарник под arm64/x86, лёгкий |
-| Сервер-мозг | **Python 3.12 + asyncio + aiohttp** | как в takt-speaker; переиспользуем `server.py`, `aec.py`, `wakeword.py` |
-| AEC | `livekit` WebRTC APM (AEC3) | есть в requirements takt-speaker |
-| VAD/EOU | WebRTC VAD или Silero VAD (torch, CPU) | дешёво по CPU |
-| ASR (рус.) | **Vosk small-ru** (базовый кандидат; сверить тестом) | офлайн, потоковый, ~50 МБ; GigaAM v4 — альтернатива для сравнения на корпусе фраз, не считать заранее лучше/готовым выбором |
-| Музыка | **Yandex Music** | обязательное требование; библиотеку и актуальность токена проверить на этапе 0 |
-| Архитектура интеграций | Python-модули с явными контрактами и реестром | один gateway/deployable для MVP; независимое включение/тестирование без микросервисов |
-| TTS (ответ голосом) | **Piper** (`ru_RU-*`, ONNX, CPU) — базовый и обязательный для MVP, локально; альтернативы (GigaEdge TTS, Silero) — после MVP | см. §3a |
-| Транспорт | WebSocket, PCM s16le 16 кГц моно, 40 мс | просто, без WebRTC-инфраструктуры |
-| Home Assistant | MCP HTTP `POST /api/mcp/assist` + `Authorization: Bearer` | HA ≥ 2026.9, токен и список сущностей есть; не нужен отдельный MCP-сервер |
-| LLM | Внешний OpenAI-совместимый API для общих вопросов (OpenAI/OpenRouter/YandexGPT/…); GigaEdge-LLM локально — опция после MVP | по решению: HA-команды и музыка — локальные интеграции, «общие» вопросы — внешний API (§4a) |
-| Хранение | SQLite (тексты, метаданные) + JSONL лог | без хранения сырого аудио |
-| Оркестрация | Docker Compose (Dockge-совместимо) | уже есть Dockge на `.30` |
-| Конфиг | `.env` + `config.yaml` | секреты не в git |
-| Наблюдаемость | `/health`, Prometheus-метрики или лог-файлы | минимум |
-| Админка | простой веб на :8080 (статус, последние транскрипты, переключатель LLM-провайдера) | отложить; если нужна — только за аутентификацией, с RBAC/CSRF-защитой и выключенной по умолчанию |
+| Агент колонки | Go (takt-speaker `agent/`) | статический arm64, PulseAudio, проверенный транспорт |
+| Оркестратор | Python 3.12 + asyncio + aiohttp | WS-сервер, интеграции, быстрые итерации |
+| Локальный voice-стек | **GigaEdge SDK** (C++17) | wake word, GigaAM v4 ASR, EOU, VITS TTS, HA MCP в одном графе |
+| HA function calling | GigaEdge-LLM `ai-sage/GigaEdge-LLM` ~91 МБ | локально, русский, тулы HA; не общий чат |
+| ASR | GigaAM v4 int8 (ONNX) из `ai-sage/GigaEdge-Models` | родной русский, CPU |
+| Wake word | GigaEdge spotter (TFLite, «Гига Ёж») | локально, из того же набора |
+| TTS | GigaEdge VITS (ONNX, 2 голоса) | локально, единый стек; Piper исключён |
+| AEC | WebRTC AEC3 (`server/aec.py`) → опц. GigaEdge Enhance | уже есть 3ch mic+ref; тест ERLE/CPU |
+| Музыка | yandex-music + ffmpeg → PCM | обязательный модуль |
+| HA | MCP HTTP `/api/mcp/assist` через `mcp_http` + `smart_home_ha` | HA ≥ 2026.9, exposure Assist |
+| Общие вопросы | внешний OpenAI-совместимый API | только этот трафик уходит наружу |
+| Транспорт | WS, PCM s16le 16 кГц моно, 40 мс вход / 50 мс граф | совместимость с `agent/`; ребуфер в gateway |
+| IPC gateway↔host | Unix socket, JSON + бинарные кадры | без сетевого порта, просто тестировать |
+| Хранение | SQLite + JSONL | метаданные, без сырого аудио |
+| Оркестрация | Docker Compose (Dockge) | уже есть на `.30` |
+| Наблюдаемость | `/health`, `/ready`, `/metrics`, логи | минимум для эксплуатации |
 
-Почему не WebRTC/whisper.cpp целиком:
-- WebRTC-сервер (mediasoup/Pion) — сложнее и тяжелее, а для LAN-колонки хватает WS;
-- whisper.cpp на 4500U медленнее GigaAM/Vosk на русском; GigaEdge-ASR — родной русский, ONNX CPU.
-
----
-
-## 3a. TTS: чем озвучивать ответ
-
-Колонка воспроизводит PCM 24 кГц (takt-speaker: `pacat --rate=24000`), поэтому TTS должен отдавать 16/24 кГц моно s16le.
-
-| Вариант | Размер | Качество RU | Скорость на 4500U | Лицензия | Комментарий |
-|---|---|---|---|---|---|
-| **Piper** (`ru_RU-dmitri-medium`, `ru_RU-denis-medium`, `ru_RU-irina-medium`) | ~60–65 МБ на голос | хорошее, естественное | требует замера на 4500U | лицензии модели и runtime проверить | ONNX Runtime, простой CLI/Python API; **базовый TTS для MVP** (локально, CPU) — после замера RTF и проверки лицензий. |
-| **GigaEdge TTS** (`ai-sage/GigaEdge-Models`, `tts/`) | 280 МБ (ONNX) | хорошее, 2 голоса (`voice_1` жен., `voice_2` муж.) | ок на CPU | MIT (часть файлов чужих лицензий) | Тот же SDK, что LLM/ASR — единый стек, если идём в GigaEdge. Но тяжелее и требует их графа (`config.yaml`), не standalone-библиотека. |
-| **Silero TTS** | ~100–150 МБ | среднее, «роботнее» | быстрый | MIT (модели), CC BY-NC-SA для части голосов? | Проверить лицензию голосов перед коммерческим использованием. |
-| **RHVoice / espeak-ng** | 20–100 МБ | RHVoice хорошее, espeak робот | очень быстрый | LGPL/GPL | RHVoice — offline, но интеграция старее; espeak только для fallback/тестов. |
-| **Yandex SpeechKit TTS (API)** | 0 локально | отличное | мгновенно | проприетарно, платно | Облако, приватность страдает; для «общего» ответа можно, для приватного — нет. |
-
-Рекомендация (решение зафиксировано: TTS нужен в MVP, локально):
-- **Piper — базовый TTS для MVP.** Перед интеграцией проверить актуальную лицензию бинарника, runtime и конкретной голосовой модели, замерить RTF на 4500U и выбрать голос (`dmitri`/`denis`/`irina`) по A/B.
-- **GigaEdge TTS** — альтернатива после MVP, только если собран весь контур на GigaEdge SDK и подтверждены совместимость и лицензии модели/runtime.
-- **Silero** — альтернатива, если Piper-голос не устраивает и важна простота Python.
-- **Облачный TTS не используем:** TTS должен оставаться локальным; внешний API применяется только для общих LLM-запросов.
-
-Проверка качества: короткий A/B на 10 фразах (HA-команды, музыка, общий ответ) с замером RTF (real-time factor) и MOS на слух.
+Почему не оставлять Vosk/Piper: GigaEdge уже даёт готовый граф wake word → ASR → EOU → HA MCP → TTS
+и единые модели/лицензии; собственная склейка Vosk + Piper + MCP даёт два стека и дольше в поддержке.
+Почему не весь brain в C++: Яндекс Музыка, внешний LLM, WS-транспорт и правила уже удобны в Python;
+C++ host остаётся тонким и перезапускаемым.
 
 ---
 
-## 4. Можно ли локально установить GigaEdge-LLM
+## 3a. GigaEdge: сборка, модели и ограничения
 
-**Да, локально ставится — и на этом хосте помещается с запасом.**
+**Что используем из SDK (`example/offline_assistant` + модули):**
+- `assistant_core` — сессии, история, EOU/ASR-логика;
+- `spotter`, `model` (TFLite/ONNX), `tts` + `synthesis_text`;
+- `llm` (llama.cpp) + `function_calling` (compact tool call парсер);
+- `mcp`, `mcp_http`, `web_transport_curl`, `smart_home_ha` — HA MCP;
+- `events`, `features`, `personalization`; `enhance` — опционально.
 
-Что это:
-- `ai-sage/GigaEdge-LLM` (MIT, Hugging Face) — компактная русскоязычная модель для **function calling умного дома**:
-  129.3M параметров (AR), 160.1M с 4 MTP-головами; архитектура Qwen3 dense, 18 слоёв, контекст 4096.
-- GGUF `full-Q4_0` **90.6 МБ** (с MTP), BF16 `safetensors` 258.6 МБ (для transformers/fine-tune).
-- Обучена под Home Assistant / smart home: устройства, комнаты, параметры, параллельные tool-calls, уточнения,
-  отказы. **Не** общий чат-ассистент: музыка/таймеры/дата вне области.
-- Режим — «идёт в комплекте» с `giga-edge-sdk` (C++17, llama.cpp+ONNX+TFLite), демо `example/offline_assistant`
-  уже содержит граф: wake-word → ASR → LLM → MCP Home Assistant → TTS. На HF лежит `function_calling/`
-  (meta.json + config.yaml + GGUF) и модели речи `ai-sage/GigaEdge-Models` (ASR 249 МБ, TTS 280 МБ, EOU 2 МБ,
-  spotter 11 МБ).
-- Важные нюансы:
-  - стоковый `llama.cpp` GGUF **не грузит** — нужен патченный llama.cpp из SDK (SWA + pruned pretokenizer + fused MTP);
-  - `transformers` (BF16) работает, но потребует `transformers ≥ 5.24.1` (per-layer Qwen3 sliding/full attention);
-  - штатный адаптер `smart_home_ha` требует **Home Assistant ≥ 2026.9** (у нас `.33`: версия подтверждена, токен и список exposed-сущностей есть; endpoint проверить на этапе 0);
-  - демо рассчитано на macOS/Apple Silicon, но в CMake есть `OS=linux_x86_64` (Linux, микрофон через `arecord`),
-    сборка долгая (зависимости ~30 мин), CMake ≥ 3.26.
+**Модели HF (MIT, проверить NOTICE голосов/данных):**
+- `ai-sage/GigaEdge-Models` (~542 МБ): spotter, GigaAM v4 int8, EOU, TTS (`voice_1` жен., `voice_2` муж.);
+- `ai-sage/GigaEdge-LLM` (~91 МБ): `function_calling.gguf`, 129M параметров, контекст 4096.
 
-Практика для нашего сервера (опция после MVP):
-- **Не тащить весь SDK** в общий пайплайн. Два пути:
-  - (A) сборка `offline_assistant` целиком на `.30` и использование его как локального «мозга» для HA-команд,
-    наш `voice-gateway` шлёт текст в его локальный вход/HTTP; минус — тяжело и долго собирается, но это готовый граф.
-  - (B) взять только GGUF + SDK-патченный llama.cpp как сервер (или обернуть его) и звать по OpenAI-подобному API;
-    `function_calling` формат промпта — из README LLM (`<d_*>/<p_*><sep>` + `<start_function_call>`).
-- На 4500U (4 ядра, AVX2) 129M в Q4 — это доли секунды на ответ, RAM < 0.5 ГБ, вместе с ASR 249 МБ
-  и TTS 280 МБ суммарно ~1 ГБ RAM — ок.
+**Сборка на `.30`:**
+- `OS=linux_x86_64`, CMake ≥ 3.26, GCC 11+, `git`, `python3`, `perl`, `make/ninja`;
+- `./tools/scripts/build_giga_edge.sh --target-os linux_x86_64 --preset offline_assistant`
+  (зависимости ~30 мин); собранный host линкуется с SDK (`giga_edge_runtime`, `model_layout_lib`,
+  `mcp_http_module`, `web_transport_curl_module`);
+- для `enhance` — отдельная сборка/флаг `--enhance` и проверка лицензии GigaEdge Enhance;
+- SDK требует `GIGA_EDGE_HA_TOKEN`, HA URL; host стартует с `NO_PROXY` для HA при прокси.
 
-Итог: **локально ставится и влезает**, но в MVP не входит. По зафиксированному решению HA-команды и музыка
-обрабатываются локальным роутером и интеграциями, общие вопросы — внешним OpenAI-совместимым API.
-Локальный GigaEdge-LLM — опциональный provider после MVP (приватный fallback для HA-команд / альтернатива
-внешнему API); большая локальная LLM 3–4B int4 — тоже опция, если устроят качество и скорость 5–15 т/с.
+**Ограничения, которые нельзя игнорировать:**
+- вход графа — ровно 50 мс = 800 сэмплов float32 (16 кГц); кадры агента 40 мс (640 сэмплов)
+  требуют ребуфера, иначе рассинхрон тиков и таймеров;
+- GigaEdge-LLM function calling не знает музыку, дату, громкость и общие вопросы — это зона gateway;
+- TTS отдаёт `SynthesizedAudio` (float, 24 кГц), `is_last` завершает фразу; нужен ресемплинг
+  под канал колонки и склейка чанков;
+- `tts_playback_timer` в графе моделирует проигрывание по длительности; при сетевой задержке
+  колонки возможны ложные срабатывания wake word — тест и при необходимости отключать
+  `suppress_wake_on_reply`/добавлять паузу;
+- демо рассчитано на локальный микрофон/динамик, поэтому host пишется свой: только графы,
+  IPC и без `arecord`/`aplay`.
 
 ---
 
-## 4a. Подключение сторонних LLM через OpenAI-совместимый API
+## 4. Home Assistant через GigaEdge MCP
 
-Один клиент в `llm-router` закрывает любой сервис с `/v1/chat/completions`:
-OpenAI, OpenRouter, vLLM, Ollama, LM Studio, llama.cpp-сервер (в т.ч. GigaEdge из §4),
-YandexGPT (OpenAI-совместимый endpoint), DeepSeek, Qwen и т.п. Anthropic подключается
-адаптером `/v1/messages` или через OpenAI-совместимый шлюз.
+- `smart_home_ha` видит только exposed Assist-сущности; имена устройств/комнат должны быть
+  русскими, иначе GigaEdge-LLM их не сопоставит.
+- `ha_catalog` обновляет контекст раз в 60 с; `current_room` задаёт комнату по умолчанию.
+- Маршрут: gateway классифицирует фразу как HA → отправляет её в graph B как `debug_text`
+  с `manual_activation=true` → GigaEdge-LLM вызывает `intent__*`/`homeassistant__*` tools →
+  ответ попадает в `assistant_session` и в TTS.
+- Allowlist/подтверждения: exposure в HA — первичный рубеж; в gateway дополнительно проверяем
+  опасные домены (lock, alarm, garage) и требуем подтверждение, если включено.
+- Fallback при недоступном HA: понятный текстовый ответ, музыка и общие вопросы продолжают работать.
+- REST `/api/services` как резерв не обязателен, пока MCP проверен на этапе 0.
 
-Конфиг в `.env` (профили; секреты не в git):
+---
 
+## 4a. Внешний LLM и Яндекс Музыка (вне GigaEdge)
+
+**Внешний LLM** — только общие вопросы (openai-compatible `/v1/chat/completions`):
 ```env
-LLM_PROFILE=openai           # openai | openrouter | ... ; общие вопросы → внешний API
+LLM_PROFILE=openai
 OPENAI_BASE_URL=https://api.openai.com/v1
 OPENAI_API_KEY=...
 OPENAI_MODEL=gpt-4o-mini
-LLM_FALLBACK=none            # none по умолчанию; local — только если локальная LLM включена
 LLM_TIMEOUT_S=20
-HTTP_PROXY=http://192.168.1.30:8888   # при блокировках
+LLM_FALLBACK=none
+HTTP_PROXY=http://192.168.1.30:8888
 ```
+- стриминг ответа в сегментатор → GigaEdge TTS;
+- ретраи только идемпотентных запросов, circuit breaker, healthcheck;
+- без ключа общие вопросы получают вежливый отказ; HA и музыка работают;
+- журнал в SQLite: провайдер, модель, latency, tokens, флаг «ушло наружу», без текстов промптов;
+- `base_url` — доверенная настройка, TLS, защита от SSRF.
 
-Поведение:
-- `llm-router` шлёт `messages`, `tools` (function calling), `stream=true`; ответ стримится
-  в сегментатор → TTS / HA.
-- Разделение по смыслу: HA-команды и музыка → локальный rule-based роутер + прямые интеграции (без LLM);
-  общие вопросы → внешний OpenAI-совместимый API; локальный GigaEdge-LLM — опция после MVP.
-  Переключатель `LLM_PROFILE` + правила в `config.yaml`.
-- Таймауты, ретраи с backoff, circuit breaker, healthcheck провайдеров; журнал
-  (провайдер, модель, latency, tokens) в SQLite без текстов промптов при внешнем API.
-- Приватность: фразы, уходящие наружу, помечаются в логе; без ключа в `.env` внешний
-  провайдер недоступен — HA-команды и музыка работают, общие вопросы получают понятный отказ.
-- Единый формат ответа: нормализовать `tool_calls`/`finish_reason` между провайдерами
-  (не все поддерживают tools, `n>1`, streaming-дельты одинаковой формы).
+**Яндекс Музыка** — Python-модуль `yandex_music`:
+- токен из секрета, маскирование в логах, healthcheck авторизации;
+- поиск, воспроизведение, pause/resume/next/previous/volume, статус;
+- PCM 48 кГц стерео через ffmpeg → WS `frameMusic`, ducking музыки на время TTS;
+- при истёкшем токене — degraded status и инструкция переавторизации; без токена модуль выключен.
 
 ---
 
-## 5. Источник звука с колонки (решено)
+## 5. Источник и вывод звука колонки
 
-**Решение:** колонка — **Xiaomi Mi Smart Speaker AS09A/L09G**, root/SSH есть (подтверждено заказчиком).
-Берём путь takt-speaker:
-- агент запускается на колонке в `/data/ai-speaker/ai-speaker-agent` (Go, arm64, статический бинарник);
-- захват идёт через PulseAudio (`parecord mics_loopback`, 16 кГц моно s16le, кадры 40 мс);
-- `agent/` из takt-speaker адаптируется под capture-only и endpoint `ws://192.168.1.30:8765/audio`;
-  реальный формат кадров и зависимости от кнопок/LED проверить по исходникам перед форком (этап 1);
-- ограничение автора: не трогать `S97voice-agent.sh` / watchdog и системные файлы, изменения только в `/data/ai-speaker/`;
-- воспроизведение ответа/TTS и музыки — через штатный аудиоканал колонки (PCM 24/48 кГц, см. §3a).
-
-Запасной вариант на случай потери root/SSH или недоступности колонки (отдельный микрофон ESP32/ESPHome или
-телефон/браузер-клиент с тем же WS-протоколом) остаётся в §8 как риск, но в текущем плане не требуется.
+- Агент на колонке в `/data/ai-speaker/`, binarm64; захват `parecord` `mics_loopback` 3ch
+  (mic0, mic1, ref) 16 кГц s16le, кадры 40 мс; отправка `frameMicRef` (0x04) или `frameMic` (0x01).
+- Gateway: AEC3 (3ch → 1ch) → float32 → ребуфер 40→50 мс → 800 сэмплов в GigaEdge host.
+- Обратный канал: `frameVoice` (0x02, PCM 24 кГц моно s16le) и `frameMusic` (0x03, 48 кГц стерео);
+  `clear_voice`/`clear_music` при отмене и переключении трека.
+- TTS GigaEdge отдаёт 24 кГц float; конвертация в s16le и ресемплинг при необходимости.
+- Ограничение: не трогать системные файлы колонки (`S97voice-agent.sh`, `/data/speakerlab/`),
+  только `/data/ai-speaker/`; watchdog не отключать.
+- Запасной вариант — отдельный ESPHome-микрофон или браузер с тем же WS-протоколом (§8).
 
 ---
 
 ## 6. Этапы реализации
 
-Формат трекинга: `[ ] ID — задача; критерий готовности`. Задачи — атомарные шаги на 15–60 минут; этап закрыт, когда выполнены все его задачи и критерий выхода. Опции (локальная LLM, GigaAM, AEC, заметки/диктовка) не блокируют MVP; TTS (Piper) и общие вопросы через LLM входят в MVP.
+Формат трекинга: `[ ] ID — задача; критерий готовности`. Этап закрыт, когда выполнены все его
+задачи и критерий выхода. Обязательны для MVP: этапы 0–6, включая HA, музыку, общие вопросы,
+GigaEdge ASR/TTS и текстовый fallback. Опции после MVP: GigaEdge Enhance, локальная LLM для
+общих вопросов, Piper/Silero, кнопки/LED, заметки/диктовка.
 
-### Этап 0. Проверки и каркас (0.5–1 день)
+### Этап 0. Проверки, решения и каркас (0.5–1 день)
 
 **0.1. Доступы и проверка внешних систем**
-- [ ] 0.1.1 Зафиксировать решения из §1a в `docs/decisions.md` (колонка/root, TTS Piper, локальность, HA, границы MVP) с датой.
-- [ ] 0.1.2 Проверить HA с токеном: `GET /api/` (версия ≥ 2026.9), наличие `POST /api/mcp/assist`, `tools/list` и `tools/call`; зафиксировать формат ответа в `docs/ha-check.md`.
-- [ ] 0.1.3 Выгрузить список exposed-сущностей/инструментов HA (исходный список уже есть у заказчика) и отметить, что входит в MVP; результат — `config/ha_allowlist.yaml` (черновик).
-- [ ] 0.1.4 Проверить Yandex Music: токен, поиск, старт воспроизведения, pause/resume/next, громкость; описать срок жизни токена и переавторизацию в `docs/yandex-music-check.md`.
-- [ ] 0.1.5 Проверить сеть `.30`: доступность `.33:8123`, портов `8765`/`8080` из LAN и Tailscale, необходимость прокси `:8888`; зафиксировать правила firewall.
+- [ ] 0.1.1 Зафиксировать решения из §1a в `docs/decisions.md` (GigaEdge, границы C++/Python, TTS, HA, музыка, MVP).
+- [ ] 0.1.2 Проверить HA с токеном: `GET /api/` (версия ≥ 2026.9), MCP `/api/mcp/assist`, `tools/list`; зафиксировать в `docs/ha-check.md`.
+- [ ] 0.1.3 Выгрузить exposed Assist-сущности и проверить русские имена/комнаты; результат — `docs/ha-entities.md`.
+- [ ] 0.1.4 Проверить Yandex Music: токен, поиск, старт, pause/resume/next, громкость, срок жизни токена; `docs/yandex-music-check.md`.
+- [ ] 0.1.5 Проверить сеть `.30`: `.33:8123`, порты `8765`/`8080`, прокси `:8888`, правила firewall/Tailscale.
+- [ ] 0.1.6 Завести аккаунт/ключ внешнего OpenAI-совместимого LLM и проверить ответ через прокси; зафиксировать модель и лимиты.
 
-**0.2. Требования, протокол и тестовые данные**
-- [ ] 0.2.1 Зафиксировать MVP и Definition of Done: аудио → ASR → HA + Яндекс Музыка + общие вопросы через LLM + локальный TTS Piper (текст остаётся fallback); локальная LLM, заметки/диктовка/транскрипты и админка — вне MVP.
-- [ ] 0.2.2 Описать WS-протокол v1: URL, handshake/auth (`WS_TOKEN` в заголовке), типы кадров (MIC и опц. MIC+ref), поля version/codec/rate/channels/seq/ts, heartbeat, reconnect/backoff, max frame size.
-- [ ] 0.2.3 Собрать обезличенный набор тестовых фраз (10–15: HA, музыка, общий запрос, некорректные) и 3–5 WAV 16 кГц моно s16le; реальные записи и секреты в репозиторий не класть.
-- [ ] 0.2.4 Создать `.env.example` (только заглушки) и описать, где лежат реальные секреты (`.env`/secrets с правами `0600`, вне git).
+**0.2. Проверка GigaEdge и требований**
+- [ ] 0.2.1 Зафиксировать pinned commit GigaEdge SDK, проверить `LICENSE` и `NOTICE`, лицензии моделей/голосов TTS; результат — `docs/gigaedge-licenses.md`.
+- [ ] 0.2.2 Проверить окружение сборки: CMake ≥ 3.26, GCC 11+, место на диске (≥ 10 ГБ под зависимости/модели), RAM; `docs/gigaedge-build.md`.
+- [ ] 0.2.3 Скачать модели HF во временный каталог и сверить размеры/структуру частей (`meta.json`); не коммитить веса.
+- [ ] 0.2.4 Проверить, что GigaEdge-LLM не покрывает музыку/общие вопросы (уже известно), и зафиксировать границу маршрутизации в `docs/decisions.md`.
 
-**0.3. Каркас приложения и Compose**
-- [ ] 0.3.1 Создать структуру пакета `server/` по §2 (`app.py`, `core/`, `pipeline/`, `modules/`, `providers/`, `adapters/`, `tests/`).
-- [ ] 0.3.2 Реализовать загрузку и валидацию конфигурации (`.env` + `config.yaml`): обязательные поля, типы, понятные ошибки при старте.
-- [ ] 0.3.3 Описать типизированные контракты: lifecycle модуля `setup/start/stop`, `AsrProvider`/`LlmProvider`/`TtsProvider` (Protocol), события `TranscriptReady`, `IntentDetected`, `ActionRequested`, `ActionCompleted`.
-- [ ] 0.3.4 Реализовать `app.py` как composition root: сборка конфига, реестр модулей, запуск, graceful shutdown по SIGTERM/SIGINT.
-- [ ] 0.3.5 Добавить `Dockerfile`, `docker-compose.yml` (порты 8765/8080, `env_file`, тома данных, healthcheck), команды `make dev/test/lint`.
-- [ ] 0.3.6 Настроить базовый логгер (без секретов и текстов фраз по умолчанию), `/health` (200), `pytest` + линтер/типизацию.
-- [ ] 0.3.7 Проверить запуск контейнера: старт, `/health == 200`, остановка без зависших задач.
+**0.3. Протокол и тестовые данные**
+- [ ] 0.3.1 Описать WS-протокол v1: URL `/ws`, auth `WS_TOKEN`, кадры MIC/MIC+ref/VOICE/MUSIC, heartbeat, reconnect/backoff, max frame.
+- [ ] 0.3.2 Описать IPC gateway↔giga-edge-host v1: Unix socket, handshake/version, JSON-сообщения (audio-start, audio-chunk-50ms, text-request, cancel), бинарные PCM, ответы (query-text, session-event, reply-text, tts-audio, error).
+- [ ] 0.3.3 Собрать обезличенный корпус: 30–50 фраз (HA, музыка, общий вопрос, негативные) + 3–5 WAV 16 кГц моно; реальные записи/секреты в git не класть.
+- [ ] 0.3.4 Создать `.env.example` (заглушки), `.gitignore` для моделей/логов/секретов; описать секреты (`0600`, вне git).
 
-**Критерий выхода этапа 0:** решения и результаты проверок HA/Яндекс Музыки/сети задокументированы, протокол WS v1 и тестовый набор зафиксированы, `docker compose up` поднимает gateway с `/health == 200`.
+**0.4. Каркас Python-пакета и Compose**
+- [ ] 0.4.1 Создать структуру `server/` по §2 (`app.py`, `core/`, `pipeline/`, `modules/`, `providers/`, `adapters/`, `tests/`).
+- [ ] 0.4.2 Реализовать конфиг (`.env` + `config.yaml`) с валидацией и понятными ошибками старта.
+- [ ] 0.4.3 Описать контракты модулей lifecycle `setup/start/stop`, `Intent`, `AsrClient`, `LlmProvider`, `TtsClient`, `MusicPlayer`.
+- [ ] 0.4.4 Реализовать `app.py` как composition root с graceful shutdown по SIGTERM/SIGINT.
+- [ ] 0.4.5 Добавить `Dockerfile`, `docker-compose.yml` (порты 8765/8080, тома `models/`, healthcheck), `make dev/test/lint`.
+- [ ] 0.4.6 Настроить логгер без секретов/текстов фраз, `/health`, `/ready`, `pytest`.
 
-### Этап 1. Приём аудио + базовая наблюдаемость (1 день)
+**Критерий выхода этапа 0:** доступы HA/музыки/LLM/сети проверены и задокументированы, протоколы
+WS и IPC v1 зафиксированы, лицензии GigaEdge проверены, `docker compose up` поднимает gateway с
+`/health == 200`.
 
-**1.1. Агент захвата (capture-only)**
-- [ ] 1.1.1 Прочитать исходники `agent/` takt-speaker: реальные типы/теги кадров, handshake, зависимости от кнопок/LED/музыки; результат — `docs/agent-protocol.md`.
-- [ ] 1.1.2 Убрать/отключить в форке кнопки, LED и лишние функции, оставив только захват и отправку аудио; проверить, что поток не прерывается.
-- [ ] 1.1.3 Привести кадры к WS v1: добавить version, rate/channels, sequence/timestamp; синхронизировать с серверным парсером.
-- [ ] 1.1.4 Добавить heartbeat и reconnect с backoff, корректное завершение по сигналу.
-- [ ] 1.1.5 Собрать бинарники amd64 (локальный тест) и arm64 (колонка); проверить подключение к `ws://192.168.1.30:8765/audio` с тестовым источником.
+### Этап 1. Приём аудио с колонки (1 день)
 
-**1.2. WS-приёмник и защита**
-- [ ] 1.2.1 Поднять aiohttp endpoint `/ws/audio` с проверкой `WS_TOKEN` до приёма кадров и отклонением неавторизованных (401/403).
-- [ ] 1.2.2 Валидировать кадры: версия, 16 кГц/моно/s16le, допустимый размер 40 мс (1280 байт ± допуск), частоту; при нарушении — закрыть соединение с понятным кодом/причиной.
-- [ ] 1.2.3 Реализовать счётчики: кадры/байты, потери sequence, reconnect, активные клиенты; отдавать в `/metrics` или `/health`.
-- [ ] 1.2.4 Реализовать backpressure: ограниченная очередь, политика при переполнении, лог без спама.
-- [ ] 1.2.5 Разделить `/health` (жив) и `/ready` (готов принимать поток/модули инициализированы); корректные статусы при старте/остановке.
+**1.1. Агент захвата**
+- [ ] 1.1.1 Прочитать `agent/` takt-speaker: форматы кадров, handshake, зависимость от кнопок/LED/музыки; `docs/agent-protocol.md`.
+- [ ] 1.1.2 Оставить в MVP захват и воспроизведение; кнопки/LED не блокируют поток (по умолчанию выключены).
+- [ ] 1.1.3 Привести кадры к WS v1: version/rate/channels/seq/ts; проверить `mics_loopback` 3ch → `frameMicRef`.
+- [ ] 1.1.4 Добавить heartbeat, reconnect с backoff, корректное завершение по сигналу.
+- [ ] 1.1.5 Собрать amd64 и arm64 бинарники; проверить подключение к `ws://192.168.1.30:8765/ws` с тестовым источником.
 
-**1.3. Проверка качества потока**
-- [ ] 1.3.1 Написать Python-клиент: подаёт WAV в WS в реальном/ускоренном темпе, умеет auth/неверный токен/обрыв.
-- [ ] 1.3.2 Добавить автотесты приёмника: валидный поток, неверный токен, неверный формат, огромный кадр, переподключение.
-- [ ] 1.3.3 Выводить RMS/VU и длительность соединения для контроля «звук идёт», без записи сырого аудио.
-- [ ] 1.3.4 Провести 10-минутный прогон тест-клиентом и (при доступе) с колонкой; зафиксировать потери/повторы и CPU/RAM.
+**1.2. WS-приёмник, ребуфер и наблюдаемость**
+- [ ] 1.2.1 Поднять aiohttp `/ws` с проверкой `WS_TOKEN` до приёма кадров (401/403).
+- [ ] 1.2.2 Валидировать кадры: 40 мс, 16 кГц моно s16le (1280 байт ± допуск); битые — закрыть с кодом.
+- [ ] 1.2.3 Реализовать ребуфер 40 мс → 50 мс float32 (800 сэмплов), обработку нехватки/избытка и таймстампы.
+- [ ] 1.2.4 Реализовать счётчики: кадры/байты, потери seq, reconnect, активные клиенты; `/metrics`.
+- [ ] 1.2.5 Ограниченная очередь/backpressure; `/health` (жив) и `/ready` (графы/модели готовы).
+- [ ] 1.2.6 Тест-клиент (Python): WAV в реальном/ускоренном темпе, auth, неверный токен, обрыв, огромный кадр.
+- [ ] 1.2.7 Автотесты приёмника и ребуфера; 10-минутный прогон с тест-клиентом/колонкой, метрики CPU/RAM/потерь.
 
-**Критерий выхода этапа 1:** валидный поток с тест-клиента и колонки принимается ≥10 минут без потери соединения, неавторизованные/битые кадры отклоняются, метрики видны.
+**Критерий выхода этапа 1:** поток с колонки и тест-клиента принимается ≥10 минут без потерь,
+ребуфер выдаёт ровно 800 сэмплов на тик, неавторизованные/битые кадры отклоняются, метрики видны.
 
-### Этап 2. VAD + ASR (1–2 дня)
+### Этап 2. GigaEdge host и граф распознавания (2–3 дня)
 
-**2.1. Бенчмарк ASR**
-- [ ] 2.1.1 Подготовить корпус 30–50 обезличенных фраз с эталонными текстами и метками типа (HA/музыка/общий).
-- [ ] 2.1.2 Прогнать Vosk small-ru (потоково) на корпусе; замерить WER, latency, RTF, CPU, RAM.
-- [ ] 2.1.3 Прогнать GigaAM v4 ONNX (сегментно) на том же корпусе с теми же метриками.
-- [ ] 2.1.4 Сравнить в `docs/asr-benchmark.md`; выбрать базовый provider (по умолчанию Vosk, если нет значимого преимущества GigaAM).
-- [ ] 2.1.5 Проверить и записать лицензии моделей/рантаймов обоих кандидатов.
+**2.1. Сборка SDK и host**
+- [ ] 2.1.1 Собрать GigaEdge SDK на `.30` с пресетом `offline_assistant` (Linux x86_64); замерить время/размер, зафиксировать в `docs/gigaedge-build.md`.
+- [ ] 2.1.2 Проверить запуск демо `offline_assistant_demo` без микрофона (`--text`, `--wav`) на виртуальном HA/реальном HA.
+- [ ] 2.1.3 Создать в репозитории `giga-edge-host/` (CMake-проект, `main.cpp`): загрузка `meta.json`/частей, `EnsureNodesRegistered`, capabilities MCP/personalization.
+- [ ] 2.1.4 Реализовать IPC-сервер (Unix socket): handshake/version, приём 50-мс аудиочанков, текстовых запросов, отмена; отправка событий/текста/аудио.
+- [ ] 2.1.5 Реализовать сборку host в Docker-образе (multi-stage) и запуск в Compose с томом `models/`.
+- [ ] 2.1.6 Автотесты IPC: валидный поток, отмена, перезапуск host, таймауты, ошибки моделей.
 
-**2.2. VAD и endpointing**
-- [ ] 2.2.1 Реализовать детектор речи (WebRTC VAD или Silero по результату замера CPU) с настраиваемыми порогами.
-- [ ] 2.2.2 Реализовать сегментатор фраз: старт/конец по тишине (старт 600–800 мс), min/max длительность, сброс при шуме; события `SpeechStarted`/`SpeechEnded`.
-- [ ] 2.2.3 Покрыть тестами: тишина, короткая речь, пауза внутри фразы, шум, обрыв; проверить на тестовых WAV.
+**2.2. Граф распознавания (wake word → EOU → ASR)**
+- [ ] 2.2.1 Подготовить часть модели для распознавания: либо конфиг на основе `offline_assistant` с `function_calling`-заглушкой, либо отдельный граф, отдающий `user_query_text`/сессии; зафиксировать изменения относительно HF.
+- [ ] 2.2.2 Подключить `spotter` (TFLite, «Гига Ёж»), `asr` (GigaAM v4 int8), `eou` (ONNX); проверить 50-мс тики и отсутствие `arecord`.
+- [ ] 2.2.3 Пробросить `user_query_text` и события сессии (`STARTED`, `REPLY`) в gateway; ensure текст команды без wake word.
+- [ ] 2.2.4 Проверить wake word и ASR на корпусе через `--wav`: WER, latency, RTF, CPU/RAM; `docs/asr-benchmark.md`.
+- [ ] 2.2.5 Тест конца фразы: тишина, короткая речь, пауза, шум, обрыв; таймауты сессии не ломают тик.
+- [ ] 2.2.6 Интегрировать AEC3 (`server/aec.py`) перед подачей в граф; замерить эхо/ложные срабатывания при музыке.
+- [ ] 2.2.7 (Опц.) Собрать `enhance` (AEC speex) и сравнить с AEC3 по ERLE/CPU/задержке; решение в `docs/decisions.md`.
 
-**2.3. Интеграция ASR в pipeline**
-- [ ] 2.3.1 Зафиксировать интерфейс `AsrProvider`: streaming `feed/finalize/cancel`, результат с confidence/таймкодами, таймауты.
-- [ ] 2.3.2 Реализовать `VoskAsrProvider` и подключить `audio → VAD → ASR → TranscriptReady`.
-- [ ] 2.3.3 Реализовать `GigaAmAsrProvider` за тем же интерфейсом; переключение через конфиг без правок pipeline.
-- [ ] 2.3.4 Ограничить параллелизм и время распознавания; ошибка ASR не роняет gateway (degraded-ответ).
-- [ ] 2.3.5 E2E-тест: WAV через тест-клиент → текст в событии/логе; сырое аудио не сохраняется.
-- [ ] 2.3.6 Настроить retention текстов (по умолчанию выключено/opt-in) и отдельный opt-in для отладочной записи с TTL.
+**Критерий выхода этапа 2:** `giga-edge-host` собирается и работает в Compose; по WS-потоку
+выделяется wake word и распознаётся команда (WER/латентность/CPU/RAM измерены), текст приходит в
+gateway, AEC включён по результатам теста, сырое аудио не пишется.
 
-**2.4. AEC (только по показаниям)**
-- [ ] 2.4.1 Провести тест с играющей музыкой без AEC; зафиксировать эхо и ложные срабатывания.
-- [ ] 2.4.2 Если эхо мешает — подключить AEC3 (`aec.py`) с параметром `stream_delay_ms` и повторить тест.
-- [ ] 2.4.3 Замерить CPU/RAM с AEC и описать условие включения (`AEC_ENABLED`).
+### Этап 3. Маршрутизация и интеграции (2 дня)
 
-**Критерий выхода этапа 2:** выбран и задокументирован ASR, VAD/EOU стабильно выделяет фразы, WER/latency/CPU/RAM измерены, транскрипт приходит в pipeline, сырое аудио не пишется.
+**3.1. Intent-router**
+- [ ] 3.1.1 Описать типы `Intent`: `local_music_command`, `music_search`, `home_assistant`, `general_query`, `unknown`.
+- [ ] 3.1.2 Реализовать rule-based роутер: команды музыки/громкости — локально; музыкальный поиск — музыка; HA-паттерны — HA; остальное — general/unknown.
+- [ ] 3.1.3 Реализовать реестр модулей с lifecycle/health/таймаутами и изоляцией ошибок.
+- [ ] 3.1.4 Тесты: 10–15 фраз из корпуса, неоднозначные/негативные; замена/падение модуля не ломает gateway.
+- [ ] 3.1.5 Переключатель конфигурации: при отключённом общем LLM фразы получают отказ, HA/музыка работают.
 
-### Этап 3. Модули и маршрутизация (1–2 дня)
+**3.2. Home Assistant через GigaEdge graph B**
+- [ ] 3.2.1 Настроить graph B: GigaEdge-LLM `function_calling.gguf` + `mcp_http` + `smart_home_ha`, `current_room`, обновление каталога 60 с.
+- [ ] 3.2.2 Подавать HA-запрос как `debug_text` + `manual_activation`, забирать ответ/сессию и текст для TTS; не запускать FC для музыки/общих вопросов.
+- [ ] 3.2.3 Проверить 30 HA-команд на реальном HA (свет, яркость, климат, шторы, сцены, датчики); негативные — неизвестная сущность/аргумент.
+- [ ] 3.2.4 Проверить опасные действия и fallback при недоступном HA; зафиксировать поведение в `docs/ha-check.md`.
+- [ ] 3.2.5 Замерить latency HA-команды (ASR→MCP→ответ) и RAM/CPU с загруженной GigaEdge-LLM; `docs/perf.md`.
 
-**3.1. Intents, реестр и роутер**
-- [ ] 3.1.1 Описать типы `Intent`: `local_command`, `music`, `home_assistant`, `general_query`, `dictation`, `unknown`; поля (слоты, confidence, исходный текст).
-- [ ] 3.1.2 Реализовать реестр модулей: регистрация, проверка дубликатов/зависимостей, lifecycle, health, изоляция ошибок/таймаутов.
-- [ ] 3.1.3 Реализовать rule-based роутер: музыкальные/локальные команды, HA-паттерны, general → LLM, fallback по порогу уверенности.
-- [ ] 3.1.4 Тесты: отключение/замена модуля без правок pipeline; падение модуля не влияет на другие; неизвестный intent → уточнение.
+**3.3. Яндекс Музыка**
+- [ ] 3.3.1 Реализовать модуль `yandex_music` с токеном из секрета, healthcheck и маскированием.
+- [ ] 3.3.2 Реализовать поиск/воспроизведение и голосовые команды pause/resume/next/previous/volume.
+- [ ] 3.3.3 Отдавать PCM 48 кГц стерео в `frameMusic` с ducking на время TTS и clear при переключении.
+- [ ] 3.3.4 Обработать истёкший токен: degraded status, понятная ошибка, инструкция переавторизации.
+- [ ] 3.3.5 Тесты: 20 музыкальных фраз (включая неполные/неоднозначные), без токена модуль выключен.
 
-**3.2. Модуль `yandex_music` (обязательно)**
-- [ ] 3.2.1 Реализовать модуль с токеном из секрета, healthcheck авторизации и маскированием токена в логах.
-- [ ] 3.2.2 Реализовать поиск (трек/исполнитель) и воспроизведение; проверить на реальном аккаунте вне голосового пути.
-- [ ] 3.2.3 Реализовать голосовые команды pause/resume/next/previous/volume.
-- [ ] 3.2.4 Обработать истёкший/невалидный токен: degraded status, понятная ошибка, инструкция переавторизации.
-- [ ] 3.2.5 Тесты: 20 музыкальных фраз (включая неполные/неоднозначные названия); без токена модуль выключен, gateway работает.
+**3.4. Общие вопросы и приёмка маршрутизации**
+- [ ] 3.4.1 Реализовать `OpenAiCompatibleProvider`: base_url/model/key/timeout/stream=true, прокси, нормализация ответа.
+- [ ] 3.4.2 Подключить `general_query` → внешний LLM, стриминг → TTS; без ключа — отказ.
+- [ ] 3.4.3 Надёжность/приватность: retries для идемпотентных, circuit breaker, SQLite-журнал без промптов, проверка TLS/SSRF.
+- [ ] 3.4.4 Прогнать 10 общих запросов, 10 некорректных, 10 таймаутных сценариев; сохранить результаты в `docs/acceptance.md`.
 
-**3.3. Модуль `home_assistant`**
-- [ ] 3.3.1 Реализовать MCP HTTP клиент (`tools/list`, `tools/call`, Bearer из секрета) за контрактом `home_assistant`; при отсутствии MCP — REST `/api/services` fallback.
-- [ ] 3.3.2 Ограничить вызовы allowlist из `config/ha_allowlist.yaml`; всё вне списка отклонять до вызова.
-- [ ] 3.3.3 Валидировать аргументы по схеме инструмента и добавить подтверждение опасных действий.
-- [ ] 3.3.4 Тесты: ≥30 HA-команд на mock и реальном HA; негативные — неизвестная сущность, неверный аргумент, таймаут.
-- [ ] 3.3.5 Проверить деградацию при недоступном HA: понятный ответ, остальные модули работают.
+**Критерий выхода этапа 3:** голосовые HA-команды идут через GigaEdge-LLM+MCP, Яндекс Музыка
+работает через Python-модуль, общие вопросы уходят во внешний LLM, неизвестное получает уточнение,
+падение любого модуля не роняет gateway; тесты 30/20/10/10 пройдены.
 
-**3.4. Общие запросы и приёмка (заметки/диктовка — вне MVP)**
-- [ ] 3.4.1 Подключить `general_query` к заглушке `llm-router`; без внешнего ключа — вежливый отказ, музыка/HA работают.
-- [ ] 3.4.2 Прогнать набор: 10 общих запросов, 10 некорректных/неуверенных, 10 негативных/таймаутных сценариев; сохранить результаты.
-- [ ] 3.4.3 (Вне MVP) Реализовать `modules/notes`, диктовку и сохранение транскрипта в файл только после отдельного подтверждения сценария; в текущий объём не входит.
+### Этап 4. Голосовой ответ GigaEdge TTS и fallback (1–2 дня)
 
-**Критерий выхода этапа 3:** работают голосовые команды Яндекс Музыки и HA через реестр модулей, опасные действия подтверждаются, отключение/падение модуля не ломает gateway, тесты 30/20/10/10 пройдены; общие запросы корректно уходят в `llm-router` (или получают отказ без ключа).
+**4.1. TTS-контур**
+- [ ] 4.1.1 Подготовить graph C (текст → `tts_streaming_audio_output` VITS → `SynthesizedAudio` 24 кГц) или использовать TTS-субмодель graph B.
+- [ ] 4.1.2 Пробросить `reply_text` любого источника (HA/LLM) в graph C; получать чанки PCM и `is_last`.
+- [ ] 4.1.3 Конвертировать float → s16le и ресемплировать под канал колонки; отправить в `frameVoice`, clear при отмене.
+- [ ] 4.1.4 Проверить задержку до первого звука, стыки фраз, поведение при играющей музыке (ducking/AEC).
+- [ ] 4.1.5 Проверить лицензии голосов/данных TTS и зафиксировать в `docs/gigaedge-licenses.md`; замерить RTF на 4500U.
+- [ ] 4.1.6 A/B 10 фраз (HA/музыка/общий ответ), выбрать голос (`voice_1`/`voice_2`) и параметры.
 
-### Этап 4. LLM providers + локальный provider (1–2 дня, локальный — опция после MVP)
+**4.2. Текстовый fallback**
+- [ ] 4.2.1 Шаблоны текстовых ответов всех исходов (успех, уточнение, отказ, ошибка) на русском.
+- [ ] 4.2.2 При ошибке/таймауте TTS или host — доставить текст (лог/клиент/HA-уведомление), не терять сессию.
+- [ ] 4.2.3 Тесты: TTS недоступен, модель не загрузилась, пустой текст, пустой аудиочанк.
 
-**4.1. Провайдеры и маршрутизация**
-- [ ] 4.1.1 Описать `LlmProvider` (chat/tools/streaming/usage) и нормализованный ответ (`tool_calls`, `finish_reason`, дельты).
-- [ ] 4.1.2 Реализовать OpenAI-compatible provider: `base_url`, `model`, key, timeout, `stream=true`, tools, поддержка `HTTP_PROXY`.
-- [ ] 4.1.3 Реализовать Anthropic adapter (`/v1/messages`) или шлюз; нормализовать отличия tools/streaming.
-- [ ] 4.1.4 Реализовать выбор по `LLM_PROFILE` и правилам приватности: HA-команды/музыка — локальный роутер без LLM, общие вопросы — внешний API; без ключа общие вопросы недоступны, остальное работает.
-- [ ] 4.1.5 Тесты с mock-сервером: стриминг, tool_calls, таймаут, 5xx, невалидный JSON/формат.
+**Критерий выхода этапа 4:** ответ озвучивается GigaEdge TTS в колонке, задержка и RTF измерены,
+лицензии подтверждены; при деградации TTS текст доставляется, остальной контур работает.
 
-**4.2. Надёжность и приватность**
-- [ ] 4.2.1 Ограниченные retries с backoff только для идемпотентных запросов; не повторять уже выполненные tool/action.
-- [ ] 4.2.2 Circuit breaker + явный `LLM_FALLBACK` с тестами условий срабатывания.
-- [ ] 4.2.3 Журнал в SQLite: провайдер, модель, latency, tokens, флаг «данные ушли наружу»; без текстов промптов для внешних API.
-- [ ] 4.2.4 Проверить `base_url` как доверенную настройку (TLS), защиту от SSRF через пользовательский ввод.
+### Этап 5. Эксплуатация и приёмка MVP (1–2 дня)
 
-**4.3. Локальный GigaEdge-LLM (опция после MVP)**
-- [ ] 4.3.1 Проверить лицензии, требования (HA ≥ 2026.9, CMake ≥ 3.26, `OS=linux_x86_64`) и оценить сборку.
-- [ ] 4.3.2 Собрать минимальный локальный контур (путь A или B из §4) отдельно от MVP.
-- [ ] 4.3.3 Замерить качество function calling на наборе HA-команд, скорость, latency, RAM.
-- [ ] 4.3.4 При успехе реализовать `LocalLlmProvider` за тем же интерфейсом и зафиксировать решение в `docs/decisions.md`.
+**5.1. Docker/ops**
+- [ ] 5.1.1 Docker Compose: restart policy, healthcheck, лимиты CPU/RAM, тома `models/` (read-only), ротация логов.
+- [ ] 5.1.2 Graceful shutdown: остановка WS, pipeline, host-процесса и фоновых задач в пределах таймаута.
+- [ ] 5.1.3 SQLite: миграции, retention, backup/restore; проверить восстановление.
+- [ ] 5.1.4 README: установка, сборка GigaEdge/host, модели, конфиг, токены HA/музыки/LLM, troubleshooting, восстановление.
+- [ ] 5.1.5 Мониторинг: `/health`, `/ready`, `/metrics`, алерты на недоступность host/HA/музыки/LLM.
 
-**Критерий выхода этапа 4:** OpenAI-compatible provider работает со стримингом и tools, ошибки/таймауты деградируют по правилам, приватность и журнал без утечек соблюдены; локальная LLM — опциональное расширение.
+**5.2. Приёмка**
+- [ ] 5.2.1 E2E-прогон: wake word → HA-команда; → музыка (поиск/пауза/дальше); → общий вопрос; → неизвестная фраза.
+- [ ] 5.2.2 Smoke-test ≥24 ч: обрыв сети/HA/LLM/колонки, перезапуск контейнеров, изменение конфига; `docs/acceptance.md`.
+- [ ] 5.2.3 Замерить 24/7 нагрузку (CPU/RAM/температура), отсутствие утечек, размер логов; при необходимости тюнинг потоков ONNX/llama.cpp.
+- [ ] 5.2.4 Проверить, что сырое аудио и транскрипты по умолчанию не пишутся; секреты не попадают в логи/образы.
+- [ ] 5.2.5 Зафиксировать результат MVP и список опций после MVP в `docs/decisions.md`.
 
-### Этап 5. Голосовой ответ (Piper) и эксплуатация (2 дня, TTS в MVP)
+**Критерий выхода этапа 5:** система 24/7 работает в Compose, выполняет HA-команды, Яндекс Музыку,
+общие вопросы и голосовые ответы GigaEdge TTS, переживает перезапуски и потерю внешних зависимостей;
+README и восстановление проверены.
 
-**5.1. Текстовый ответ (MVP)**
-- [ ] 5.1.1 Реализовать шаблоны текстовых ответов для всех исходов (успех, уточнение, отказ, ошибка) на русском.
-- [ ] 5.1.2 Доставлять ответ в HA-уведомление/событие/клиент; тесты на отсутствие секретов и текстов приватных фраз в логах.
-
-**5.2. TTS (Piper, входит в MVP)**
-- [ ] 5.2.1 Проверить лицензии Piper (runtime и голоса) и замерить RTF на 4500U для 2–3 русских голосов (`dmitri`, `denis`, `irina`).
-- [ ] 5.2.2 Провести A/B на 10 фразах (HA/музыка/общий ответ), выбрать голос по разборчивости/задержке.
-- [ ] 5.2.3 Описать `TtsProvider`: текст → PCM 16/24 кГц моно s16le, потоковые чанки, таймаут/отмена.
-- [ ] 5.2.4 Реализовать `PiperTtsProvider` и ресемплинг при необходимости.
-- [ ] 5.2.5 Проверить обратный канал до колонки (`pacat --rate=24000`) на тестовом PCM; замерить задержку и эхо.
-- [ ] 5.2.6 Встроить TTS в pipeline с fallback на текст при ошибке/таймауте.
-- [ ] 5.2.7 (Опц., после MVP) Добавить альтернативные локальные TTS-провайдеры (GigaEdge/Silero) за тем же интерфейсом; облачный TTS не использовать.
-
-**5.3. Эксплуатация и приёмка**
-- [ ] 5.3.1 Docker Compose: restart policy, healthcheck, лимиты CPU/RAM, тома, ротация логов.
-- [ ] 5.3.2 Graceful shutdown: остановка приёма, pipeline, модулей и фоновых задач в пределах таймаута.
-- [ ] 5.3.3 SQLite: миграции, retention, скрипт backup/restore; проверить восстановление из копии.
-- [ ] 5.3.4 README: установка, конфиг, проверка/ротация токенов HA и Яндекс Музыки, troubleshooting, восстановление.
-- [ ] 5.3.5 Мониторинг: `/health`, `/metrics`, проверка/алерт на недоступность модулей и ошибки API.
-- [ ] 5.3.6 Smoke-test ≥24 ч: HA/музыка/общие запросы, обрыв сети/HA/API, изменение конфига, перезапуск контейнера; задокументировать ограничения.
-
-**Критерий выхода этапа 5:** gateway работает 24/7 в Compose, отвечает текстом и голосом через Piper, переживает перезапуски и потерю внешних зависимостей; README и восстановление проверены.
-
-**Оценка:** MVP (этапы 0–3 + минимум этапа 4 + этап 5 с Piper) — 6–9 рабочих дней после проверок; локальная LLM (4.3), заметки/диктовка/транскрипты, альтернативные TTS и админка — отдельные опции после MVP. Оценку уточнить после этапа 0 и теста колонки.
+**Оценка MVP:** этапы 0–5 — 8–11 рабочих дней после проверок, из них ~1 день на первую сборку
+GigaEdge SDK на `.30` (зависимости ~30 мин + отладка host). Срок уточнить после этапов 0–2.
+Опции после MVP: GigaEdge Enhance вместо AEC3, локальная LLM для общих вопросов, Piper/Silero как
+альтернативный TTS, кнопки/LED колонки, заметки/диктовка, админка.
 
 ---
 
 ## 7. Безопасность, приватность и надёжность
 
-- WebSocket аудио: TLS при выходе за доверенную LAN, случайный отдельный `WS_TOKEN`, проверка до обработки данных, лимиты размера/частоты/числа клиентов, таймауты и защита от повторного использования токена где применимо.
-- Bind/firewall только для LAN/Tailscale; не публиковать WS/admin через интернет или reverse proxy без отдельной аутентификации и TLS.
-- Не писать сырой звук по умолчанию. Отладочная запись — opt-in, ограниченный TTL/объём, отдельный каталог с доступом только сервису.
-- Тексты транскриптов — opt-in/настраиваемый retention; удаление и экспорт данных описать. В обычных логах — без текста фраз, токенов, prompt и чувствительных ответов.
-- Токены HA, LLM и Yandex Music — только secret-файлы/менеджер секретов или `.env` с правами `0600`, не в git, образах и логах; `.env.example` содержит только заглушки.
-- HA: минимальный набор exposed-сущностей/tools, проверка схемы аргументов и результата, подтверждение потенциально опасных действий; не полагаться только на prompt/LLM для авторизации.
-- LLM: явная политика какие intents/данные можно отправлять внешнему провайдеру; локальный режим/fallback не должен незаметно отправлять данные наружу. Учитывать, что `base_url` — доверенная настройка, проверять TLS и не допускать SSRF через пользовательский ввод.
-- Модули: изолировать ошибки и таймауты, ограничивать параллелизм; не выполнять shell-команды или произвольные tool calls от модели без allowlist/валидации.
-- Колонка: не трогать `/data/speakerlab/`, `/etc/init.d/S99sysmon.sh`; свой агент только в `/data/ai-speaker/`.
-- Обновления зависимостей — с pinned/ограниченными версиями, аудитом лицензий моделей/голосов и тестом восстановления из резервной копии.
+- WS: TLS вне доверенной LAN, отдельный `WS_TOKEN`, проверка до обработки данных, лимиты размера/частоты,
+  таймауты, защита от повторного использования токена; bind только LAN/Tailscale.
+- IPC gateway↔host: Unix socket с правами сервиса, без сетевого порта; версия протокола и лимит размера.
+- Не писать сырой звук по умолчанию; отладочная запись — opt-in с TTL/лимитом, отдельный каталог.
+- Транскрипты — opt-in/retention; в обычных логах нет фраз, токенов, промптов и ответов.
+- Токены HA, Yandex Music, LLM — secret-файлы/`.env` `0600`, вне git, образов и логов; `.env.example` — заглушки.
+- HA: exposure Assist — первичный allowlist; проверка аргументов/результата, подтверждение опасных действий;
+  не полагаться на prompt модели для авторизации.
+- LLM: наружу уходят только явно классифицированные general-запросы; без ключа провайдер недоступен;
+  `base_url` — доверенная настройка, TLS и защита от SSRF.
+- GigaEdge: модели только из закреплённого commit/репозиториев, проверка `NOTICE`/лицензий; host не
+  принимает произвольные команды shell; MCP-инструменты ограничены exposure HA.
+- Колонка: изменения только в `/data/ai-speaker/`, не трогать системные скрипты и watchdog.
+- Зависимости — pinned версии; аудит лицензий и тест восстановления из резервной копии.
 
 ---
 
@@ -432,19 +436,19 @@ HTTP_PROXY=http://192.168.1.30:8888   # при блокировках
 
 | Риск | Митигация |
 |---|---|
-| Потеря root/SSH или недоступность колонки | запасной клиент: отдельный ESPHome-микрофон или телефон/браузер с тем же WS-протоколом; пока доступ есть, не требуется |
-| MCP endpoint/формат отличается от ожидаемого, несмотря на HA ≥ 2026.9 | этап 0 проверяет фактический API; адаптер MCP/REST изолирован за одним HA-контрактом |
-| Яндекс Music API/token истекает или библиотека несовместима | прототипировать в этапе 0; retry авторизации по инструкции, graceful degraded status и тесты библиотеки |
-| ASR неточно распознаёт нужные команды | сравнить Vosk и GigaAM на своём датасете, словари/нормализация, возможность смены provider |
-| WebSocket теряет кадры/клиент переподключается | sequence/timestamp, метрики потерь, heartbeat, backoff, ограниченный буфер и тест длительного соединения |
-| Один модуль блокирует или валит весь gateway | изоляция задач, таймауты/cancellation, health по модулям, graceful degradation |
-| AEC3 на `.30` не сходится с задержкой колонки | включать после измерения необходимости; калибровка `stream_delay_ms`, при сильном echo — тише музыку |
-| GigaEdge SDK тяжело собирается / качество не подтверждено | не блокировать MVP; оценить как отдельный provider после MVP по сборке, лицензии, качеству, latency и RAM |
-| Piper TTS не устраивает по качеству/скорости или лицензии | A/B и замер RTF на этапе 5; альтернативы GigaEdge TTS/Silero за тем же `TtsProvider`; текстовый fallback всегда доступен |
-| Внешний LLM API недоступен / лимит / блокировка | явный `LLM_FALLBACK=none` по умолчанию (локальная LLM — опция), ограниченные retries, circuit breaker, опциональный прокси; не повторять выполненные действия (§4a) |
-| Ошибка/обновление SQLite или заполнение диска | миграции, retention, лимиты логов, резервное копирование и проверка восстановления |
-| Утечка аудио, транскриптов или секретов | default-off для записи, TTL, secret management, маскирование логов и ограничение сетевого доступа (§7) |
-| Экономия CPU при 24/7 | VAD gate (ASR только на речи), лимит параллельности, замер нагрузки; ONNX threads настраивать по бенчмарку |
+| Сборка GigaEdge долгая/ломается на `.30` | pinned commit, фиксация окружения; host собирается в Docker; запасной вариант на время отладки — `--text`/`--wav` демо |
+| GigaEdge-LLM не понимает музыку/общие вопросы | зафиксировано: маршрутизация в gateway; graph B только для HA |
+| Несовпадение тиков 40→50 мс | ребуфер с явными тестами на границах; метрики дропа/недобора |
+| GigaEdge TTS/модели лицензионно ограничены | проверить `NOTICE` до production; при запрете — Silero/RHVoice как альтернативный TTS за тем же контрактом |
+| GigaEdge TTS медленный/нестабильный | замер RTF, выбор голоса, `wait_till_inferring`/пул потоков; текстовый fallback всегда доступен |
+| MCP/формат HA отличается | этап 0 проверяет фактические tools; адаптер изолирован, REST — резерв |
+| Яндекс Музыка: токен/API | прототип в этапе 0, healthcheck, degraded status, понятная переавторизация |
+| Колонка недоступна/потерян root | запасной ESPHome-микрофон или браузер с тем же WS-протоколом |
+| Эхо/ложные срабатывания при музыке | AEC3 уже включён; замер ERLE, альтернатива GigaEdge Enhance; ducking музыки |
+| Внешний LLM недоступен/лимит | `LLM_FALLBACK=none`, retries/circuit breaker, прокси; HA и музыка не зависят от LLM |
+| Один модуль валит всё | изоляция задач, таймауты/cancellation, health, graceful degradation |
+| Утечка секретов/аудио | default-off запись, secret management, маскирование логов, доступ по LAN/Tailscale |
+| Нагрузка CPU 24/7 | ONNX/llama.cpp threads по бенчмарку, лимит параллельности, VAD/EOU-гейты GigaEdge, мониторинг |
 
-Альтернативы стеку: `faster-whisper` (CPU, мультиязычный) вместо GigaAM; `wakeword` на openWakeWord/`sherpa-onnx kws`
-(легче Vosk, ~15–25 МБ, как в ROADMAP); MCP через отдельный `mcp-server-home-assistant` вместо встроенного HA MCP.
+Альтернативы: локальная LLM 3–4B для общих вопросов; Silero/RHVoice TTS; отдельный MCP-сервер HA
+вместо встроенного; GigaEdge Enhance вместо WebRTC AEC3. Все — после MVP и за существующими интерфейсами.

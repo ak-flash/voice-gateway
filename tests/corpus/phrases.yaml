@@ -1,0 +1,83 @@
+# Обезличенный корпус фраз для тестов intent-router.
+- text: "включи свет в спальне"
+  intent: home_assistant
+- text: "выключи свет на кухне"
+  intent: home_assistant
+- text: "поставь яркость 50 процентов в гостиной"
+  intent: home_assistant
+- text: "какая температура в детской"
+  intent: home_assistant
+- text: "закрой шторы в спальне"
+  intent: home_assistant
+- text: "включи кондиционер"
+  intent: home_assistant
+- text: "выключи телевизор"
+  intent: home_assistant
+- text: "активируй сцену доброе утро"
+  intent: home_assistant
+- text: "пауза"
+  intent: local_music_command
+- text: "продолжи музыку"
+  intent: local_music_command
+- text: "следующий трек"
+  intent: local_music_command
+- text: "сделай тише"
+  intent: local_music_command
+- text: "выключи музыку"
+  intent: local_music_command
+- text: "включи песню группы кино"
+  intent: music_search
+- text: "поставь что-нибудь из джаза"
+  intent: music_search
+- text: "включи мою волну"
+  intent: music_search
+- text: "столица Франции"
+  intent: general_query
+- text: "почему небо синее"
+  intent: general_query
+- text: "расскажи интересный факт"
+  intent: general_query
+- text: "сколько будет 25 умножить на 4"
+  intent: general_query
+- text: "доброе утро"
+  intent: unknown
+- text: "абракадабра"
+  intent: unknown
+- text: "включи свет"
+  intent: home_assistant
+- text: "выключи лампу в прихожей"
+  intent: home_assistant
+- text: "открой шторы в зале"
+  intent: home_assistant
+- text: "какая влажность в спальне"
+  intent: home_assistant
+- text: "поставь температуру 22 градуса"
+  intent: home_assistant
+- text: "выключи розетку в гостиной"
+  intent: home_assistant
+- text: "поставь на паузу"
+  intent: local_music_command
+- text: "громче"
+  intent: local_music_command
+- text: "потише"
+  intent: local_music_command
+- text: "следующая песня"
+  intent: local_music_command
+- text: "прибавь громкость"
+  intent: local_music_command
+- text: "лайк"
+  intent: local_music_command
+- text: "включи музыку"
+  intent: music_search
+- text: "включи радио маяк"
+  intent: music_search
+- text: "поставь песню алиса"
+  intent: music_search
+- text: "что такое квантовая физика"
+  intent: general_query
+- text: "переведи слово hello"
+  intent: general_query
+- text: "привет"
+  intent: unknown
+- text: "спасибо"
+  intent: unknown

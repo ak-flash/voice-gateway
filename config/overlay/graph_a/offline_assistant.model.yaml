@@ -1,0 +1,7 @@
+# Оверлей для graph A (wake word -> EOU -> ASR).
+# Применяется после hf download; НЕ править файлы, скачанные с HF.
+# Где чей файл: offline_assistant/model/config.yaml (HF ai-sage/GigaEdge-Models).
+function_calling: config_function_calling_stub.yaml
+tts: config_tts_stub.yaml
+local_debug_enabled: false
+debug_dump_prompt: false

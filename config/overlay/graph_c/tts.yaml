@@ -1,0 +1,4 @@
+# Оверлей для ai-sage/GigaEdge-Models tts/model/config.yaml.
+voice: voice_1
+local_debug_enabled: false
+debug_dump_prompt: false

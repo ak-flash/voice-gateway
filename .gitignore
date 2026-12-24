@@ -1,29 +1,25 @@
-# Python
-.venv/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-
-# Secrets and local config
+# secrets and local runtime
 .env
-.env.*
+server/.env
+*.env
 !.env.example
-secrets/
-
-# Runtime data and logs
+!server/.env.example
+# models and generated artifacts
+models/
+*.onnx
+*.tflite
+*.gguf
+*.wav
+!tests/data/*.wav
+# runtime data
 data/
-logs/
-*.log
 *.sqlite
-*.sqlite3
-
-# Go build artifacts
-/agent/ai-speaker-agent
-*.test
-
-# OS / IDE
-.DS_Store
-.idea/
-.vscode/
+*.sqlite-*
+*.log
+content_log/
+media/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+build/

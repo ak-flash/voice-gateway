@@ -1,0 +1,41 @@
+# Базовый конфиг voice-gateway. Переменные окружения имеют приоритет.
+ws:
+  token: ""                 # задаётся через WS_TOKEN
+  host: 0.0.0.0
+  port: 8765
+  compat_frames_40ms: true
+
+health:
+  host: 0.0.0.0
+  port: 8080
+
+audio:
+  input_rate: 16000
+  tick_ms: 50
+  tick_samples: 800
+  aec_enabled: false        # true при установленном livekit
+  duck_level: 0.04          # громкость музыки на время TTS
+
+host:
+  mode: mock                # mock | ipc
+  socket: /run/voice-gateway/gigaedge.sock
+  startup_timeout_s: 30
+
+llm:
+  enabled: false
+  base_url: https://api.openai.com/v1
+  model: gpt-4o-mini
+  timeout_s: 20
+  fallback_on_ha_miss: true
+
+music:
+  enabled: true
+
+text:
+  last_enabled: false
+  ha_notify_enabled: false
+  ha_url: ""                 # например http://192.168.1.33:8123
+  ha_token: ""               # HA_TOKEN
+
+storage:
+  data_dir: ./data

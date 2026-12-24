@@ -1,0 +1,7 @@
+# Оверлей для ai-sage/GigaEdge-LLM function_calling/model/config.yaml.
+# current_room заполнить русским названием комнаты из HA (например, "Гостиная").
+ha_catalog:
+  current_room: ""
+  refresh_period_s: 60
+local_debug_enabled: false
+debug_dump_prompt: false

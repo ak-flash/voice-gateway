@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: server/requirements-dev.txt
+      - name: Install dependencies
+        run: pip install -r server/requirements-dev.txt
+      - name: Compileall
+        run: python -m compileall -q server scripts
+      - name: Pytest
+        run: python -m pytest server/tests -q
+
+  host-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache host build
+        uses: actions/cache@v4
+        with:
+          path: build/host
+          key: host-${{ runner.os }}-${{ hashFiles('giga-edge-host/CMakeLists.txt', 'giga-edge-host/src/**') }}
+      - name: Configure and build giga-edge-host (stand-in)
+        run: |
+          cmake -S giga-edge-host -B build/host -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/host -j"$(nproc)"
+          ./build/host/giga-edge-host --version
+      # Реальная сборка с GigaEdge SDK выполняется на .30 по docs/gigaedge-build.md:
+      # кэшировать внешние зависимости SDK и собирать с -DGIGAEDGE_USE_SDK=ON.

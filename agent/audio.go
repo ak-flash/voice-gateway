@@ -13,9 +13,18 @@ import (
 )
 
 const (
-	voicePrebufBytes = 9600                // 200ms @ 24kHz 1ch s16le
-	musicDuckSamples = 48000 * 180 / 1000  // 180ms ramp
+	voicePrebufBytes = 9600               // 200ms @ 24kHz 1ch s16le
+	musicDuckSamples = 48000 * 180 / 1000 // 180ms ramp
+	captureFrameMs   = 50                 // must match GigaEdge 50 ms tick
 )
+
+// captureChunkBytes returns bytes per capture frame (s16le 16 kHz).
+func captureChunkBytes(channels int) int {
+	if channels < 1 {
+		channels = 1
+	}
+	return 16000 * captureFrameMs / 1000 * 2 * channels
+}
 
 type voiceChunk struct {
 	epoch uint64
@@ -35,6 +44,10 @@ type AudioEngine struct {
 	voiceLastAt  time.Time
 	voicePrebuf  []byte
 	voiceStarted bool
+
+	voicePlayActive bool
+	voicePlayEnd    time.Time
+	onVoicePlayed   func(epoch uint64)
 
 	musicMu    sync.Mutex
 	musicCmd   *exec.Cmd
@@ -60,6 +73,7 @@ func NewAudioEngine(initialVol int) *AudioEngine {
 	}
 	a.initMixer()
 	go a.voiceLoop()
+	go a.voicePlaybackLoop()
 	go a.musicLoop()
 	return a
 }
@@ -105,7 +119,7 @@ func (a *AudioEngine) StartCapture(device string, channels int, onChunk func([]b
 	if channels < 1 {
 		channels = 1
 	}
-	chunkBytes := 1280 * channels // 40ms @ 16kHz s16le
+	chunkBytes := captureChunkBytes(channels) // 50ms @ 16kHz s16le
 	go func() {
 		for {
 			select {
@@ -171,6 +185,27 @@ func (a *AudioEngine) PushVoice(pcm []byte) {
 	}
 }
 
+func (a *AudioEngine) SetOnVoicePlayed(cb func(epoch uint64)) {
+	a.voiceMu.Lock()
+	a.onVoicePlayed = cb
+	a.voiceMu.Unlock()
+}
+
+func (a *AudioEngine) extendVoicePlaybackLocked(nbytes int) {
+	now := time.Now()
+	base := a.voicePlayEnd
+	if base.Before(now) {
+		base = now
+	}
+	// 24 kHz 1ch s16le = 48000 bytes/sec
+	dur := time.Duration(float64(nbytes) / 48000.0 * float64(time.Second))
+	if !a.voicePlayActive {
+		dur += 200 * time.Millisecond // prebuf + network/PulseAudio latency margin
+	}
+	a.voicePlayEnd = base.Add(dur)
+	a.voicePlayActive = true
+}
+
 func (a *AudioEngine) ClearVoice() {
 	a.voiceEpoch.Add(1)
 	for {
@@ -184,6 +219,8 @@ drained:
 	a.voiceMu.Lock()
 	a.voiceStarted = false
 	a.voicePrebuf = nil
+	a.voicePlayActive = false
+	a.voicePlayEnd = time.Time{}
 	if a.voiceStdin != nil {
 		_ = a.voiceStdin.Close()
 		a.voiceStdin = nil
@@ -274,10 +311,12 @@ func (a *AudioEngine) writeVoiceChunk(chunk voiceChunk) {
 		toWrite := a.voicePrebuf
 		a.voicePrebuf = nil
 		a.voiceStarted = true
+		a.extendVoicePlaybackLocked(len(toWrite))
 		a.voiceMu.Unlock()
 		a.writeVoiceRaw(chunk.epoch, toWrite)
 		return
 	}
+	a.extendVoicePlaybackLocked(len(chunk.pcm))
 	a.voiceMu.Unlock()
 	a.writeVoiceRaw(chunk.epoch, chunk.pcm)
 }
@@ -311,10 +350,36 @@ func (a *AudioEngine) voiceLoop() {
 				toWrite := a.voicePrebuf
 				a.voicePrebuf = nil
 				a.voiceStarted = true
+				a.extendVoicePlaybackLocked(len(toWrite))
 				a.voiceMu.Unlock()
 				a.writeVoiceRaw(a.voiceEpoch.Load(), toWrite)
 			} else {
 				a.voiceMu.Unlock()
+			}
+		}
+	}
+}
+
+func (a *AudioEngine) voicePlaybackLoop() {
+	ticker := time.NewTicker(40 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-a.stopCh:
+			return
+		case now := <-ticker.C:
+			var cb func(uint64)
+			var epoch uint64
+			a.voiceMu.Lock()
+			if a.voicePlayActive && !a.voicePlayEnd.IsZero() && !now.Before(a.voicePlayEnd) {
+				a.voicePlayActive = false
+				a.voicePlayEnd = time.Time{}
+				cb = a.onVoicePlayed
+				epoch = a.voiceEpoch.Load()
+			}
+			a.voiceMu.Unlock()
+			if cb != nil {
+				cb(epoch)
 			}
 		}
 	}

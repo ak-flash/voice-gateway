@@ -1,0 +1,70 @@
+services:
+  giga-edge-host:
+    build: ./giga-edge-host
+    restart: unless-stopped
+    command: ["--socket", "/run/voice-gateway/gigaedge.sock"]
+    volumes:
+      - ./models:/models:ro
+      - gigaedge-run:/run/voice-gateway
+    deploy:
+      resources:
+        limits:
+          cpus: "3.0"
+          memory: 2g
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  gateway:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - giga-edge-host
+    environment:
+      WS_TOKEN: ${WS_TOKEN:?set WS_TOKEN in .env}
+      WS_HOST: 0.0.0.0
+      WS_PORT: "8765"
+      HEALTH_HOST: 0.0.0.0
+      HEALTH_PORT: "8080"
+      GIGAEDGE_HOST_MODE: ${GIGAEDGE_HOST_MODE:-ipc}
+      GIGAEDGE_HOST_SOCKET: /run/voice-gateway/gigaedge.sock
+      YANDEX_MUSIC_TOKEN: ${YANDEX_MUSIC_TOKEN:-}
+      LLM_ENABLED: ${LLM_ENABLED:-false}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      LAST_TEXT_ENABLED: ${LAST_TEXT_ENABLED:-false}
+      HA_NOTIFY_ENABLED: ${HA_NOTIFY_ENABLED:-false}
+      HA_URL: ${HA_URL:-}
+      HA_TOKEN: ${HA_TOKEN:-}
+      DATA_DIR: /data
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "8765:8765"
+      - "8080:8080"
+    volumes:
+      - ./models:/models:ro
+      - ./data:/data
+      - gigaedge-run:/run/voice-gateway
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "3.5"
+          memory: 3g
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  gigaedge-run:

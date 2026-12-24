@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"sync"
@@ -15,27 +17,51 @@ import (
 )
 
 const (
-	frameMic    byte = 0x01
-	frameVoice  byte = 0x02
-	frameMusic  byte = 0x03
-	frameMicRef byte = 0x04
-	wsReadTimeout    = 35 * time.Second
+	frameMic            byte = 0x01
+	frameVoice          byte = 0x02
+	frameMusic          byte = 0x03
+	frameMicRef         byte = 0x04
+	wsMagic             byte = 0x56
+	wsVersion           byte = 0x01
+	wsHeaderLen              = 11
+	wsReadTimeout            = 30 * time.Second
+	heartbeatPeriod          = 10 * time.Second
+	maxReconnectBackoff      = 15 * time.Second
 )
 
 type ctrlMsg struct {
-	Type   string       `json:"type"`
-	State  string       `json:"state,omitempty"`
-	Target float64      `json:"target,omitempty"`
-	Delta  int          `json:"delta,omitempty"`
-	Set    int          `json:"set,omitempty"`
-	Button *ButtonEvent `json:"button,omitempty"`
-	Device string       `json:"device,omitempty"`
-	Muted  bool         `json:"muted,omitempty"`
+	Type     string       `json:"type"`
+	State    string       `json:"state,omitempty"`
+	Target   float64      `json:"target,omitempty"`
+	Delta    int          `json:"delta,omitempty"`
+	Set      int          `json:"set,omitempty"`
+	Button   *ButtonEvent `json:"button,omitempty"`
+	Device   string       `json:"device,omitempty"`
+	Muted    bool         `json:"muted,omitempty"`
+	Protocol int          `json:"protocol,omitempty"`
+	Rate     int          `json:"rate,omitempty"`
+	Channels int          `json:"channels,omitempty"`
+	FrameMs  int          `json:"frame_ms,omitempty"`
+	Epoch    uint64       `json:"epoch,omitempty"`
+	Seq      int64        `json:"seq,omitempty"`
+}
+
+// buildAudioPacket builds WS v1 binary frame: magic|version|tag|seq u32 BE|ts_ms u32 BE|payload.
+func buildAudioPacket(tag byte, seq, tsMs uint32, payload []byte) []byte {
+	pkt := make([]byte, wsHeaderLen+len(payload))
+	pkt[0] = wsMagic
+	pkt[1] = wsVersion
+	pkt[2] = tag
+	binary.BigEndian.PutUint32(pkt[3:7], seq)
+	binary.BigEndian.PutUint32(pkt[7:11], tsMs)
+	copy(pkt[wsHeaderLen:], payload)
+	return pkt
 }
 
 type wsClient struct {
 	mu   sync.Mutex
 	conn *websocket.Conn
+	seq  atomic.Uint32
 }
 
 func (w *wsClient) setConn(c *websocket.Conn) {
@@ -45,15 +71,18 @@ func (w *wsClient) setConn(c *websocket.Conn) {
 }
 
 func (w *wsClient) sendBinary(tag byte, payload []byte) error {
+	seq := w.seq.Add(1)
+	tsMs := uint32(time.Now().UnixMilli())
+	return w.sendPacket(buildAudioPacket(tag, seq, tsMs, payload))
+}
+
+func (w *wsClient) sendPacket(pkt []byte) error {
 	w.mu.Lock()
 	c := w.conn
 	if c == nil {
 		w.mu.Unlock()
 		return nil
 	}
-	pkt := make([]byte, 1+len(payload))
-	pkt[0] = tag
-	copy(pkt[1:], payload)
 	_ = c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	err := c.WriteMessage(websocket.BinaryMessage, pkt)
 	if err != nil {
@@ -64,6 +93,16 @@ func (w *wsClient) sendBinary(tag byte, payload []byte) error {
 		_ = c.Close()
 	}
 	return err
+}
+
+func (w *wsClient) close() {
+	w.mu.Lock()
+	c := w.conn
+	w.conn = nil
+	w.mu.Unlock()
+	if c != nil {
+		_ = c.Close()
+	}
 }
 
 func (w *wsClient) sendJSON(v any) error {
@@ -95,13 +134,21 @@ func runLEDTest(led *LEDController) {
 }
 
 func main() {
-	serverURL := flag.String("server", "ws://192.168.1.100:8765/ws", "WebSocket URL of Python brain server")
+	serverURL := flag.String("server", "ws://192.168.1.100:8765/ws", "WebSocket URL of voice-gateway (ws://host:8765/ws)")
+	token := flag.String("token", os.Getenv("WS_TOKEN"), "WS auth token (or WS_TOKEN env)")
 	initVol := flag.Int("vol", 45, "Initial master volume percentage")
 	captureDev := flag.String("capture", "mics_loopback", "PulseAudio capture source: mics_loopback (3ch) or speex (1ch)")
 	ledTest := flag.Bool("led-test", false, "Cycle LED animations locally and exit")
+	enableButtons := flag.Bool("buttons", false, "Enable hardware buttons/mic switch handling (off by default)")
+	enableLED := flag.Bool("led", false, "Enable LED ring control (off by default; does not block audio)")
 	flag.Parse()
 
-	led := NewLEDController()
+	var led *LEDController
+	if *enableLED || *ledTest {
+		led = NewLEDController()
+	} else {
+		led = &LEDController{state: "idle"}
+	}
 	defer led.Close()
 
 	if *ledTest {
@@ -112,6 +159,11 @@ func main() {
 	audio := NewAudioEngine(*initVol)
 	defer audio.Close()
 
+	ws := &wsClient{}
+	audio.SetOnVoicePlayed(func(epoch uint64) {
+		_ = ws.sendJSON(ctrlMsg{Type: "voice_played", Epoch: epoch})
+	})
+
 	var micMuted atomic.Bool
 	var hwMuted atomic.Bool
 	hwMuted.Store(IsMicHardwareMuted())
@@ -119,8 +171,6 @@ func main() {
 		log.Printf("[input] hardware mic switch is MUTED (SW_MICROPHONE_INSERT=0)")
 		led.SetState("muted")
 	}
-	ws := &wsClient{}
-
 	capChannels := 1
 	capTag := frameMic
 	if *captureDev == "mics_loopback" {
@@ -136,26 +186,28 @@ func main() {
 		}
 	})
 
-	StartInputListener(func(ev ButtonEvent) {
-		log.Printf("[input] button=%s state=%s code=%d", ev.Name, ev.State, ev.Code)
-		if ev.State == "down" {
-			switch ev.Name {
-			case "volup":
-				audio.AdjustVolume(5)
-			case "voldown":
-				audio.AdjustVolume(-5)
+	if *enableButtons {
+		StartInputListener(func(ev ButtonEvent) {
+			log.Printf("[input] button=%s state=%s code=%d", ev.Name, ev.State, ev.Code)
+			if ev.State == "down" {
+				switch ev.Name {
+				case "volup":
+					audio.AdjustVolume(5)
+				case "voldown":
+					audio.AdjustVolume(-5)
+				}
+			} else if ev.Name == "mic_switch" {
+				if ev.State == "off" {
+					hwMuted.Store(true)
+					led.SetState("muted")
+				} else if ev.State == "on" {
+					hwMuted.Store(false)
+					led.SetState("idle")
+				}
 			}
-		} else if ev.Name == "mic_switch" {
-			if ev.State == "off" {
-				hwMuted.Store(true)
-				led.SetState("muted")
-			} else if ev.State == "on" {
-				hwMuted.Store(false)
-				led.SetState("idle")
-			}
-		}
-		_ = ws.sendJSON(ctrlMsg{Type: "button", Button: &ev})
-	})
+			_ = ws.sendJSON(ctrlMsg{Type: "button", Button: &ev})
+		})
+	}
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -163,21 +215,32 @@ func main() {
 	go func() {
 		<-sigCh
 		log.Printf("[main] shutting down...")
+		ws.close()
 		led.Close()
 		audio.Close()
 		os.Exit(0)
 	}()
 
+	backoff := 2 * time.Second
+	headers := http.Header{}
+	if *token != "" {
+		headers.Set("Authorization", "Bearer "+*token)
+	}
 	for {
 		log.Printf("[ws] connecting to %s ...", *serverURL)
 		led.SetState("thinking")
-		conn, _, err := websocket.DefaultDialer.Dial(*serverURL, nil)
+		conn, _, err := websocket.DefaultDialer.Dial(*serverURL, headers)
 		if err != nil {
-			log.Printf("[ws] dial error: %v (retry in 2s)", err)
+			log.Printf("[ws] dial error: %v (retry in %s)", err, backoff)
 			led.SetState("error")
-			time.Sleep(2 * time.Second)
+			time.Sleep(backoff)
+			backoff *= 2
+			if backoff > maxReconnectBackoff {
+				backoff = maxReconnectBackoff
+			}
 			continue
 		}
+		backoff = 2 * time.Second
 		_ = conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
 		conn.SetPingHandler(func(appData string) error {
 			_ = conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
@@ -189,8 +252,30 @@ func main() {
 		} else {
 			led.SetState("idle")
 		}
-		_ = ws.sendJSON(ctrlMsg{Type: "hello", Device: "xiaomi-as09a", Muted: hwMuted.Load() || micMuted.Load()})
-		log.Printf("[ws] connected (capture=%s ch=%d)", *captureDev, capChannels)
+		_ = ws.sendJSON(ctrlMsg{
+			Type:     "hello",
+			Protocol: 1,
+			Device:   "xiaomi-as09a",
+			Rate:     16000,
+			Channels: capChannels,
+			FrameMs:  captureFrameMs,
+			Muted:    hwMuted.Load() || micMuted.Load(),
+		})
+		log.Printf("[ws] connected (capture=%s ch=%d frame=%dms)", *captureDev, capChannels, captureFrameMs)
+
+		stopHB := make(chan struct{})
+		go func(c *websocket.Conn) {
+			t := time.NewTicker(heartbeatPeriod)
+			defer t.Stop()
+			for {
+				select {
+				case <-stopHB:
+					return
+				case <-t.C:
+					_ = ws.sendJSON(ctrlMsg{Type: "heartbeat", Seq: time.Now().UnixMilli()})
+				}
+			}
+		}(conn)
 
 		for {
 			_ = conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
@@ -239,14 +324,16 @@ func main() {
 					} else if msg.Delta != 0 {
 						audio.AdjustVolume(msg.Delta)
 					}
+				case "heartbeat", "hello_ack", "error", "session_event", "assistant_reply":
+					// служебные/информационные сообщения
 				}
 			}
 		}
-
+		close(stopHB)
 		ws.setConn(nil)
 		_ = conn.Close()
 		audio.ClearVoice()
 		audio.ClearMusic()
-		time.Sleep(1500 * time.Millisecond)
+		time.Sleep(backoff)
 	}
 }

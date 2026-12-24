@@ -75,3 +75,29 @@ func TestVoiceEpochDiscard(t *testing.T) {
 		t.Fatalf("expected stale voice chunk to be discarded")
 	}
 }
+
+func TestCaptureChunkBytes50ms(t *testing.T) {
+	if got := captureChunkBytes(1); got != 1600 {
+		t.Fatalf("mono 50ms = %d, want 1600", got)
+	}
+	if got := captureChunkBytes(3); got != 4800 {
+		t.Fatalf("3ch 50ms = %d, want 4800", got)
+	}
+}
+
+func TestBuildAudioPacketV1(t *testing.T) {
+	payload := []byte{1, 2, 3, 4}
+	pkt := buildAudioPacket(frameMic, 42, 123456, payload)
+	if len(pkt) != wsHeaderLen+len(payload) {
+		t.Fatalf("len=%d, want %d", len(pkt), wsHeaderLen+len(payload))
+	}
+	if pkt[0] != wsMagic || pkt[1] != wsVersion || pkt[2] != frameMic {
+		t.Fatalf("bad header: %v", pkt[:3])
+	}
+	if binary.BigEndian.Uint32(pkt[3:7]) != 42 || binary.BigEndian.Uint32(pkt[7:11]) != 123456 {
+		t.Fatalf("bad seq/ts")
+	}
+	if string(pkt[wsHeaderLen:]) != string(payload) {
+		t.Fatalf("payload mismatch")
+	}
+}

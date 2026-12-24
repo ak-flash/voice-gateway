@@ -11,11 +11,11 @@ import (
 )
 
 const (
-	aw20072DevPath    = "/dev/aw20072"
-	aw20072IoctlSet   = uintptr(0xc0107a01) // _IOWR('z', 1, 16)
-	aw20072IoctlGetN  = uintptr(0x80047a02) // _IOR('z', 2, 4)
-	ledCount          = 24
-	ledBufBytes       = ledCount * 3
+	aw20072DevPath   = "/dev/aw20072"
+	aw20072IoctlSet  = uintptr(0xc0107a01) // _IOWR('z', 1, 16)
+	aw20072IoctlGetN = uintptr(0x80047a02) // _IOR('z', 2, 4)
+	ledCount         = 24
+	ledBufBytes      = ledCount * 3
 )
 
 type ledMultiCtrl struct {
@@ -62,7 +62,13 @@ func (c *LEDController) SetState(state string) {
 }
 
 func (c *LEDController) Close() {
-	close(c.stop)
+	if c.stop != nil {
+		select {
+		case <-c.stop:
+		default:
+			close(c.stop)
+		}
+	}
 	if c.fd != nil {
 		var off [ledBufBytes]byte
 		_ = c.writeFrame(&off)

@@ -1,5 +1,5 @@
-google-genai>=2.3.0
-aiohttp>=3.10.0
+aiohttp==3.14.5
+numpy==2.5.5
+PyYAML==6.0.5
 yandex-music>=2.2.0
-vosk>=0.3.45
-livekit>=1.0.0
+# optional: livekit (WebRTC AEC3), ffmpeg CLI required for music stream

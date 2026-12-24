@@ -14,12 +14,12 @@ const (
 	evKey         = 1
 	evSw          = 5
 
-	codeKeyDelete     = 111
-	codeKeyVolDown    = 114
-	codeKeyVolUp      = 115
-	codeKeyPlayPause  = 164
-	codeBtnTouch      = 330
-	codeSwMicInsert   = 4
+	codeKeyDelete    = 111
+	codeKeyVolDown   = 114
+	codeKeyVolUp     = 115
+	codeKeyPlayPause = 164
+	codeBtnTouch     = 330
+	codeSwMicInsert  = 4
 )
 
 type ButtonEvent struct {

@@ -3,6 +3,7 @@ import struct
 
 import pytest
 
+from server.adapters.ipc_host import GigaEdgeIpcHost
 from server.adapters.ipc import (
     FRAME_JSON,
     IpcProtocolError,
@@ -88,3 +89,50 @@ async def test_socket_permissions(tmp_path):
     finally:
         await srv.stop()
     assert not path.exists()
+
+
+async def test_ipc_host_dispatches_model_error(tmp_path):
+    path = tmp_path / "host.sock"
+
+    async def on_client(conn):
+        await conn.send_json({"type": "error", "code": "model_not_loaded", "message": "GigaAM missing"})
+        await asyncio.sleep(0.5)
+
+    srv = IpcServer(path, on_client=on_client)
+    await srv.start()
+    host = GigaEdgeIpcHost(str(path), reconnect_delay_s=0.1)
+    errors = []
+    host.on_error = lambda msg: _append(errors, msg)
+    await host.start()
+    try:
+        for _ in range(100):
+            if errors:
+                break
+            await asyncio.sleep(0.02)
+        assert errors and errors[0]["code"] == "model_not_loaded"
+        assert host.connected is True
+    finally:
+        await host.stop()
+        await srv.stop()
+
+
+async def test_ipc_handshake_timeout(tmp_path):
+    path = tmp_path / "host.sock"
+
+    async def silent(reader, writer):
+        await asyncio.sleep(0.5)
+        writer.close()
+
+    srv = await asyncio.start_unix_server(silent, path=str(path))
+    try:
+        conn = await connect_unix(path)
+        with pytest.raises(asyncio.TimeoutError):
+            await conn.handshake_client(timeout=0.05)
+        await conn.close()
+    finally:
+        srv.close()
+        await srv.wait_closed()
+
+
+async def _append(lst, item):
+    lst.append(item)

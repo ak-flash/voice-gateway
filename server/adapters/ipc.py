@@ -101,9 +101,9 @@ class IpcConnection:
         await self.send_json(ack)
         return ack
 
-    async def handshake_client(self) -> dict[str, Any]:
+    async def handshake_client(self, timeout: float = 5.0) -> dict[str, Any]:
         await self.send_json({"type": "hello", "protocol": PROTOCOL_VERSION, "role": "gateway"})
-        ack = await asyncio.wait_for(self.recv_json(), timeout=5.0)
+        ack = await asyncio.wait_for(self.recv_json(), timeout=timeout)
         if ack.get("type") != "hello_ack" or ack.get("protocol") != PROTOCOL_VERSION:
             raise IpcProtocolError(f"плохой hello_ack: {ack}")
         return ack

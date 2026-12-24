@@ -22,6 +22,7 @@ def test_allow_insecure_dev():
     ({"GIGAEDGE_HOST_MODE": "bad"}, "mock, ipc или vosk"),
     ({"LLM_ENABLED": "true", "OPENAI_API_KEY": ""}, "OPENAI_API_KEY"),
     ({"LLM_TIMEOUT_S": "0"}, "LLM_TIMEOUT_S"),
+    ({"TTS_TIMEOUT_S": "0"}, "TTS_TIMEOUT_S"),
 ])
 def test_validation_errors(env, match):
     base = {"WS_TOKEN": "t"}

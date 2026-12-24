@@ -7,6 +7,8 @@ from typing import Any, Mapping
 
 import yaml
 
+from server.core.security import UrlSecurityError, validate_llm_base_url
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -57,7 +59,12 @@ class LlmConfig:
     timeout_s: float = 20.0
     proxy: str = ""
     fallback_on_ha_miss: bool = True
+    allow_insecure_http: bool = False
 
+
+@dataclass
+class TtsConfig:
+    timeout_s: float = 15.0
 
 @dataclass
 class MusicConfig:
@@ -74,6 +81,12 @@ class TextConfig:
 
 
 @dataclass
+class MonitorConfig:
+    interval_s: float = 30.0
+    webhook_url: str = ""
+    webhook_timeout_s: float = 3.0
+
+@dataclass
 class StorageConfig:
     data_dir: str = "./data"
 
@@ -85,14 +98,20 @@ class Config:
     audio: AudioConfig = field(default_factory=AudioConfig)
     host: HostConfig = field(default_factory=HostConfig)
     llm: LlmConfig = field(default_factory=LlmConfig)
+    tts: TtsConfig = field(default_factory=TtsConfig)
     music: MusicConfig = field(default_factory=MusicConfig)
     text: TextConfig = field(default_factory=TextConfig)
+    monitor: MonitorConfig = field(default_factory=MonitorConfig)
     storage: StorageConfig = field(default_factory=StorageConfig)
     log_level: str = "INFO"
 
     def validate(self) -> None:
         if not self.ws.allow_insecure and not self.ws.token:
             raise ConfigError("WS_TOKEN обязателен (или явно ALLOW_INSECURE=1 для dev)")
+        try:
+            validate_llm_base_url(self.llm.base_url, allow_insecure_http=self.llm.allow_insecure_http)
+        except UrlSecurityError as exc:
+            raise ConfigError(str(exc)) from exc
         for name, port in (("WS_PORT", self.ws.port), ("HEALTH_PORT", self.health.port)):
             if not (1 <= int(port) <= 65535):
                 raise ConfigError(f"{name} должен быть в диапазоне 1..65535, получено {port}")
@@ -113,10 +132,15 @@ class Config:
                 raise ConfigError(f"VOSK_MODEL_DIR не найден: {self.host.vosk_model_dir}")
         if self.llm.timeout_s <= 0:
             raise ConfigError("LLM_TIMEOUT_S должен быть > 0")
+        if self.llm.timeout_s <= 0:
+            raise ConfigError("LLM_TIMEOUT_S должен быть > 0")
+        if self.tts.timeout_s <= 0:
+            raise ConfigError("TTS_TIMEOUT_S должен быть > 0")
+        if self.monitor.interval_s < 0:
+            raise ConfigError("MONITOR_INTERVAL_S должен быть >= 0")
         if self.llm.enabled and not self.llm.api_key:
             raise ConfigError("LLM_ENABLED=true, но OPENAI_API_KEY пуст")
-        if self.llm.enabled and not self.llm.base_url.startswith(("http://", "https://")):
-            raise ConfigError("OPENAI_BASE_URL должен начинаться с http:// или https://")
+
 
 
 def load_dotenv(path: Path) -> None:
@@ -168,8 +192,10 @@ def load_config(
     audio_b = base.get("audio") or {}
     host_b = base.get("host") or {}
     llm_b = base.get("llm") or {}
+    tts_b = base.get("tts") or {}
     music_b = base.get("music") or {}
     text_b = base.get("text") or {}
+    monitor_b = base.get("monitor") or {}
     storage_b = base.get("storage") or {}
 
     try:
@@ -211,6 +237,10 @@ def load_config(
                 timeout_s=float(_get(e, "LLM_TIMEOUT_S", llm_b.get("timeout_s", 20.0))),
                 proxy=str(_get(e, "HTTP_PROXY", llm_b.get("proxy", ""))),
                 fallback_on_ha_miss=_bool(_get(e, "LLM_FALLBACK", "general" if llm_b.get("fallback_on_ha_miss", True) else "none") == "general", True),
+                allow_insecure_http=_bool(_get(e, "LLM_ALLOW_INSECURE_HTTP", llm_b.get("allow_insecure_http", False)), False),
+            ),
+            tts=TtsConfig(
+                timeout_s=float(_get(e, "TTS_TIMEOUT_S", tts_b.get("timeout_s", 15.0))),
             ),
             music=MusicConfig(
                 enabled=_bool(_get(e, "MUSIC_ENABLED", music_b.get("enabled", True)), True),
@@ -221,6 +251,11 @@ def load_config(
                 ha_notify_enabled=_bool(_get(e, "HA_NOTIFY_ENABLED", text_b.get("ha_notify_enabled", False))),
                 ha_url=str(_get(e, "HA_URL", text_b.get("ha_url", ""))).rstrip("/"),
                 ha_token=str(_get(e, "HA_TOKEN", text_b.get("ha_token", ""))),
+            ),
+            monitor=MonitorConfig(
+                interval_s=float(_get(e, "MONITOR_INTERVAL_S", monitor_b.get("interval_s", 30.0))),
+                webhook_url=str(_get(e, "ALERT_WEBHOOK_URL", monitor_b.get("webhook_url", ""))),
+                webhook_timeout_s=float(_get(e, "ALERT_WEBHOOK_TIMEOUT_S", monitor_b.get("webhook_timeout_s", 3.0))),
             ),
             storage=StorageConfig(data_dir=str(_get(e, "DATA_DIR", storage_b.get("data_dir", "./data")))),
             log_level=str(_get(e, "LOG_LEVEL", "INFO")).upper(),

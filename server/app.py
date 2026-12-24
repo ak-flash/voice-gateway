@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import signal
 import time
 from typing import Any
@@ -14,6 +15,7 @@ from server.adapters.mock_host import MockGigaEdgeHost
 from server.adapters.text_sink import TextSink
 from server.core.config import Config, load_config, mask_secret
 from server.core.logging import setup_logging
+from server.core.monitor import AlertMonitor
 from server.core.registry import ModuleRegistry
 from server.core.storage import Journal
 from server.core.types import Intent, IntentKind, ModuleState
@@ -32,6 +34,7 @@ from server.pipeline.frames import (
 )
 from server.pipeline.rebuffer import Rebuffer
 from server.providers.llm import LlmError, LlmNotConfigured, OpenAiCompatibleProvider
+from server.providers.segmenter import SentenceSegmenter
 from server.providers.tts import TtsPipeline
 
 log = logging.getLogger("gateway")
@@ -59,6 +62,12 @@ class Metrics:
             "voice_played_total": 0,
             "voice_played_timer_total": 0,
             "text_fallbacks_total": 0,
+            "llm_stream_requests_total": 0,
+            "host_errors_total": 0,
+            "tts_timeouts_total": 0,
+            "dangerous_confirmations_total": 0,
+            "dangerous_confirmed_total": 0,
+            "dangerous_cancelled_total": 0,
         }
         self.started_at = time.time()
 
@@ -74,6 +83,24 @@ class Metrics:
             name = k if k.startswith("rebuffer_") else f"rebuffer_{k}"
             lines.append(f"voice_gateway_{name} {v}")
         return "\n".join(lines) + "\n"
+
+
+_DANGEROUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("lock", re.compile(r"\b(замок|замк\w*|разблокир\w*|заблокир\w*|отопри|запри|дверн\w*\s+замок)")),
+    ("alarm", re.compile(r"\b(сигнализац\w*|охран\w*)\b")),
+    ("garage", re.compile(r"\b(гараж\w*|ворот\w*)\b")),
+)
+_CONFIRM_WORDS = {"да", "подтверждаю", "подтвердить", "подтверждаю выполнение", "да подтверждаю", "выполняй", "выполни"}
+_CANCEL_WORDS = {"нет", "отмена", "отмени", "не надо", "отменить", "не выполняй"}
+_DANGEROUS_TTL_S = 30.0
+
+
+def detect_dangerous_domain(text: str) -> str | None:
+    low = (text or "").lower()
+    for domain, pattern in _DANGEROUS_PATTERNS:
+        if pattern.search(low):
+            return domain
+    return None
 
 
 class Gateway:
@@ -118,6 +145,7 @@ class Gateway:
                 model=config.llm.model,
                 timeout_s=config.llm.timeout_s,
                 proxy=config.llm.proxy,
+                allow_insecure_http=config.llm.allow_insecure_http,
             )
 
         if host is not None:
@@ -134,6 +162,12 @@ class Gateway:
         else:
             self.host = GigaEdgeIpcHost(config.host.socket)
         self._wire_host_callbacks()
+        self.monitor = AlertMonitor(
+            self._monitor_states,
+            interval_s=config.monitor.interval_s,
+            webhook_url=config.monitor.webhook_url,
+            webhook_timeout_s=config.monitor.webhook_timeout_s,
+        )
 
         self.tts = TtsPipeline(
             on_voice_pcm=self.send_voice_pcm,
@@ -150,6 +184,13 @@ class Gateway:
         self._voice_timer: asyncio.Task[None] | None = None
         self._voice_epoch = 0
         self._voice_played_for_epoch = False
+        self._tts_pending: set[str] = set()
+        self._tts_timeouts: dict[str, asyncio.Task[None]] = {}
+        self._tts_stream_open = False
+        self._host_last_error = ""
+        self._ha_last_ok: bool | None = None
+        self._llm_last_ok: bool | None = None
+        self._pending_dangerous: dict[str, Any] | None = None
         self._background: set[asyncio.Task[Any]] = set()
         self._started = False
 
@@ -168,6 +209,7 @@ class Gateway:
         self.config.validate()
         await self.registry.start_all()
         await self.host.start()
+        await self.monitor.start()
         self._started = True
         log.info(
             "voice-gateway запущен: ws=%s:%d health=%s:%d host=%s music=%s llm=%s",
@@ -185,6 +227,10 @@ class Gateway:
         if self._voice_timer:
             self._voice_timer.cancel()
             self._voice_timer = None
+        await self.monitor.stop()
+        for task in list(self._tts_timeouts.values()):
+            task.cancel()
+        self._tts_timeouts.clear()
         for t in list(self._background):
             t.cancel()
         await self.registry.stop_all()
@@ -204,9 +250,45 @@ class Gateway:
         return {
             "status": "ok",
             "ready": self.ready(),
-            "host": {"mode": self.config.host.mode, "connected": bool(getattr(self.host, "connected", False))},
+            "host": {
+                "mode": self.config.host.mode,
+                "connected": bool(getattr(self.host, "connected", False)),
+                "last_error": self._host_last_error,
+            },
             "modules": self.registry.health(),
+            "alerts": self.monitor.snapshot(),
         }
+
+    def _monitor_states(self) -> dict[str, tuple[str, str]]:
+        states: dict[str, tuple[str, str]] = {}
+        host_ok = bool(getattr(self.host, "connected", False))
+        states["host"] = ("ok" if host_ok else "down", self._host_last_error or self.config.host.mode)
+        if self._ha_last_ok is True:
+            states["ha"] = ("ok", "last request ok")
+        elif self._ha_last_ok is False:
+            states["ha"] = ("degraded", "last HA request failed")
+        else:
+            states["ha"] = ("unknown", "нет запросов к HA")
+        mh = self.registry.health().get("music")
+        if mh is None:
+            states["music"] = ("disabled", "модуль не зарегистрирован")
+        else:
+            st = mh.get("state", "unknown") if isinstance(mh, dict) else getattr(mh, "state", "unknown")
+            st = st.value if hasattr(st, "value") else str(st)
+            mapped = "ok" if st == "running" else ("disabled" if st == "disabled" else "degraded")
+            detail = mh.get("detail", "") if isinstance(mh, dict) else getattr(mh, "detail", "")
+            states["music"] = (mapped, detail)
+        if not self.llm_enabled:
+            states["llm"] = ("disabled", "LLM выключен")
+        elif getattr(self.llm, "circuit_open", False):
+            states["llm"] = ("degraded", "circuit breaker открыт")
+        elif self._llm_last_ok is True:
+            states["llm"] = ("ok", "last request ok")
+        elif self._llm_last_ok is False:
+            states["llm"] = ("degraded", "last LLM request failed")
+        else:
+            states["llm"] = ("unknown", "нет запросов к LLM")
+        return states
 
     # ---------- WS outbound ----------
     async def send_ws_json(self, msg: dict[str, Any]) -> bool:
@@ -402,24 +484,39 @@ class Gateway:
 
     async def _on_tts_end(self, rid: str) -> None:
         await self.tts.on_end(rid)
-        await self.send_ws_json({"type": "led", "state": "idle"})
-        await self._schedule_voice_played_fallback(rid)
+        task = self._tts_timeouts.pop(rid, None)
+        if task and not task.done():
+            task.cancel()
+        self._tts_pending.discard(rid)
+        self._pending_text.pop(rid, None)
+        if not self._tts_pending and not self._tts_stream_open:
+            await self._finish_speech(rid)
 
     async def _on_host_error(self, msg: dict[str, Any]) -> None:
         code = str(msg.get("code", "host_error"))
         rid = str(msg.get("id", ""))
+        self.metrics.inc("host_errors_total")
+        self._host_last_error = f"{code}: {msg.get('message', '')}"[:200]
         log.warning("host error: code=%s id=%s", code, rid)
+        task = self._tts_timeouts.pop(rid, None)
+        if task and not task.done():
+            task.cancel()
         if code.startswith("tts") or rid in self._pending_text:
             self.metrics.inc("tts_errors_total")
-            text = self._pending_text.get(rid)
+            self._tts_pending.discard(rid)
+            text = self._pending_text.pop(rid, None)
             if text is not None:
                 self.metrics.inc("text_fallbacks_total")
                 self.text_sink.deliver(text, source="tts_fallback", delivery_id=rid)
                 await self.send_ws_json({"type": "assistant_reply", "id": rid, "text": text, "source": "tts_fallback"})
-            await self.send_ws_json({"type": "duck", "target": 1.0})
-            await self.send_ws_json({"type": "led", "state": "idle"})
+            if not self._tts_pending and not self._tts_stream_open:
+                await self.send_ws_json({"type": "duck", "target": 1.0})
+                await self.send_ws_json({"type": "led", "state": "idle"})
 
     async def _on_voice_played(self, timer: bool = False) -> None:
+        if self._tts_pending or self._tts_stream_open:
+            log.debug("voice_played во время активного TTS — ждём завершения сегментов")
+            return
         self._voice_played_for_epoch = True
         await self.send_ws_json({"type": "duck", "target": 1.0})
         if timer:
@@ -433,6 +530,18 @@ class Gateway:
             await self.host.voice_played()
         except Exception as exc:
             log.debug("host voice_played error: %s", exc)
+
+    async def _start_speech(self) -> None:
+        if self._voice_timer and not self._voice_timer.done():
+            self._voice_timer.cancel()
+            self._voice_timer = None
+        self._voice_played_for_epoch = False
+        await self.send_ws_json({"type": "led", "state": "speaking"})
+        await self.send_ws_json({"type": "duck", "target": self.config.audio.duck_level})
+
+    async def _finish_speech(self, rid: str) -> None:
+        await self.send_ws_json({"type": "led", "state": "idle"})
+        await self._schedule_voice_played_fallback(rid)
 
     async def _schedule_voice_played_fallback(self, rid: str) -> None:
         if self._voice_timer and not self._voice_timer.done():
@@ -454,28 +563,66 @@ class Gateway:
         self._req_counter += 1
         return f"{prefix}-{self._req_counter}"
 
+    def _dangerous_gate(self, text: str) -> tuple[str | None, tuple[str, str] | None]:
+        """Подтверждение опасных доменов. Возвращает (текст для маршрута, готовый ответ)."""
+        norm = (text or "").strip().lower().rstrip(".!?…")
+        now = time.monotonic()
+        pending = self._pending_dangerous
+        if pending and now - float(pending.get("ts", 0.0)) > _DANGEROUS_TTL_S:
+            pending = None
+            self._pending_dangerous = None
+        if pending:
+            if norm in _CONFIRM_WORDS:
+                self._pending_dangerous = None
+                self.metrics.inc("dangerous_confirmed_total")
+                return str(pending["text"]), None
+            if norm in _CANCEL_WORDS:
+                self._pending_dangerous = None
+                self.metrics.inc("dangerous_cancelled_total")
+                return None, ("Отменено.", "safety")
+            self._pending_dangerous = None
+        domain = detect_dangerous_domain(text)
+        if domain:
+            self._pending_dangerous = {"text": text, "domain": domain, "ts": now}
+            self.metrics.inc("dangerous_confirmations_total")
+            return None, (
+                f"Это опасное действие ({domain}). Подтвердите выполнение словом «да» или отмените словом «нет».",
+                "safety",
+            )
+        return None, None
+
     async def handle_text(self, text: str, *, source: str = "text") -> str:
         """Полный цикл: классификация → действие → текст → доставка → TTS."""
         self.metrics.inc("queries_total")
         t0 = time.perf_counter()
-        intent = self.router.classify_with_cascade(
-            text,
-            llm_enabled=self.llm_enabled,
-            fallback_general_on_ha_miss=self.config.llm.fallback_on_ha_miss,
-        )
-        log.info("[route] source=%s kind=%s external=%s reason=%s", source, intent.kind.value, intent.external, intent.reason)
+        forced_text, pre_reply = self._dangerous_gate(text)
+        route_text = forced_text if forced_text is not None else text
+        intent = None
+        if pre_reply is None:
+            intent = self.router.classify_with_cascade(
+                route_text,
+                llm_enabled=self.llm_enabled,
+                fallback_general_on_ha_miss=self.config.llm.fallback_on_ha_miss,
+            )
+            log.info("[route] source=%s kind=%s external=%s reason=%s", source, intent.kind.value,
+                     intent.external, intent.reason)
 
+        rid = self._new_id("r")
         reply = ""
         reply_source = "system"
-        if intent.kind == IntentKind.HOME_ASSISTANT:
+        spoken_stream = False
+        if pre_reply is not None:
+            reply, reply_source = pre_reply
+        elif intent.kind == IntentKind.HOME_ASSISTANT:
             self.metrics.inc("ha_requests_total")
-            reply, ok = await self._ask_ha(intent.query or text)
+            reply, ok = await self._ask_ha(intent.query or route_text)
             if ok:
                 reply_source = "ha"
             else:
                 # каскад при промахе HA
                 if self.llm_enabled and self.config.llm.fallback_on_ha_miss:
-                    reply, reply_source = await self._ask_llm(text)
+                    log.info("[route] HA miss → general (ушло наружу)")
+                    reply, reply_source = await self._ask_llm(route_text)
                 else:
                     reply = reply or "Не получилось выполнить команду Home Assistant. Уточните, пожалуйста."
                     reply_source = "ha_fallback"
@@ -487,19 +634,25 @@ class Gateway:
             if res.get("action") == "volume":
                 await self.send_ws_json({"type": "volume", "delta": int(res.get("delta", 0))})
         elif intent.kind == IntentKind.GENERAL_QUERY:
-            reply, reply_source = await self._ask_llm(intent.query or text)
+            if self.llm_enabled and self._llm_supports_stream():
+                reply, reply_source, spoken_stream = await self._stream_llm_and_speak(
+                    intent.query or route_text, rid
+                )
+            else:
+                reply, reply_source = await self._ask_llm(intent.query or route_text)
         else:
             reply = "Уточните, пожалуйста, что вы хотите сделать?"
             reply_source = "clarify"
 
-        rid = self._new_id("r")
         self._pending_text[rid] = reply
         self.text_sink.deliver(reply, source=reply_source, delivery_id=rid)
         await self.send_ws_json({"type": "assistant_reply", "id": rid, "text": reply, "source": reply_source})
-        await self._speak(rid, reply, reply_source)
-        self._pending_text.pop(rid, None)
+        if not spoken_stream:
+            await self._speak(rid, reply, reply_source)
+        if rid not in self._tts_pending:
+            self._pending_text.pop(rid, None)
         self.journal.log(
-            kind=intent.kind.value,
+            kind=intent.kind.value if intent is not None else "safety",
             source=reply_source,
             model=self.config.llm.model if reply_source == "llm" else "",
             latency_ms=(time.perf_counter() - t0) * 1000,
@@ -514,23 +667,80 @@ class Gateway:
         self._pending_ha[rid] = fut
         try:
             if not getattr(self.host, "connected", False):
+                self._ha_last_ok = False
                 return "Home Assistant сейчас недоступен, попробуйте позже", False
             await self.host.text_request(rid, text)
-            result = await asyncio.wait_for(fut, timeout=min(15.0, max(3.0, self.config.llm.timeout_s)))
+            result = await asyncio.wait_for(fut, timeout=min(15.0, max(0.2, self.config.llm.timeout_s)))
+            self._ha_last_ok = True
             if result.get("unknown_function") or not result.get("tool_called", True):
                 return str(result.get("text") or ""), False
             return str(result.get("text") or ""), True
         except asyncio.TimeoutError:
+            self._ha_last_ok = False
             try:
                 await self.host.cancel(rid)
             except Exception:
                 pass
             return "Home Assistant не ответил вовремя", False
         except Exception as exc:
+            self._ha_last_ok = False
             log.warning("HA request error: %s", exc)
             return "Home Assistant сейчас недоступен", False
         finally:
             self._pending_ha.pop(rid, None)
+
+    @staticmethod
+    def _llm_messages(text: str) -> list[dict[str, str]]:
+        return [
+            {"role": "system", "content": "Ты краткий голосовой ассистент. Отвечай по-русски, 1-2 предложения."},
+            {"role": "user", "content": text},
+        ]
+
+    def _llm_supports_stream(self) -> bool:
+        return callable(getattr(self.llm, "stream_chat", None))
+
+    async def _stream_llm_and_speak(self, text: str, rid: str) -> tuple[str, str, bool]:
+        """Стриминг внешнего LLM → сегментатор → ранний TTS по предложениям."""
+        if not self.llm_enabled:
+            reply, source = await self._ask_llm(text)
+            return reply, source, False
+        self.metrics.inc("llm_requests_total")
+        self.metrics.inc("llm_stream_requests_total")
+        segmenter = SentenceSegmenter()
+        parts: list[str] = []
+        seg_idx = 0
+        spoken = False
+        self._tts_stream_open = True
+        try:
+            async for delta in self.llm.stream_chat(self._llm_messages(text)):
+                if not delta:
+                    continue
+                piece_text = str(delta)
+                parts.append(piece_text)
+                for segment in segmenter.feed(piece_text):
+                    await self._speak_segment(f"{rid}-{seg_idx}", segment)
+                    seg_idx += 1
+                    spoken = True
+            for segment in segmenter.flush():
+                await self._speak_segment(f"{rid}-{seg_idx}", segment)
+                seg_idx += 1
+                spoken = True
+        except (LlmError, asyncio.TimeoutError, Exception) as exc:
+            self._llm_last_ok = False
+            self.metrics.inc("llm_errors_total")
+            log.warning("LLM stream error: %s", type(exc).__name__)
+            if not parts:
+                return "Не удалось получить ответ от внешнего сервиса, попробуйте позже.", "llm_error", False
+        finally:
+            self._tts_stream_open = False
+            if spoken and not self._tts_pending:
+                await self._finish_speech(rid)
+        reply = "".join(parts).strip()
+        if not reply:
+            self._llm_last_ok = False
+            return "Не удалось получить ответ от внешнего сервиса, попробуйте позже.", "llm_error", False
+        self._llm_last_ok = True
+        return reply, "llm", spoken
 
     async def _ask_llm(self, text: str) -> tuple[str, str]:
         if not self.llm_enabled:
@@ -538,39 +748,68 @@ class Gateway:
                    "Home Assistant и Яндекс Музыка работают.", "llm_disabled"
         self.metrics.inc("llm_requests_total")
         try:
-            messages = [
-                {"role": "system", "content": "Ты краткий голосовой ассистент. Отвечай по-русски, 1-2 предложения."},
-                {"role": "user", "content": text},
-            ]
+            messages = self._llm_messages(text)
             if hasattr(self.llm, "chat") and asyncio.iscoroutinefunction(getattr(self.llm, "chat", None)):
                 resp = await asyncio.wait_for(self.llm.chat(messages), timeout=self.config.llm.timeout_s + 2)
                 answer = resp.text if hasattr(resp, "text") else str(resp)
             else:
                 answer = str(await asyncio.to_thread(self.llm.chat, messages))
+            self._llm_last_ok = True
             return answer.strip(), "llm"
         except LlmNotConfigured:
+            self._llm_last_ok = False
             return "Внешний LLM не настроен.", "llm_disabled"
         except (LlmError, asyncio.TimeoutError, Exception) as exc:
+            self._llm_last_ok = False
             self.metrics.inc("llm_errors_total")
             log.warning("LLM error: %s", type(exc).__name__)
             return "Не удалось получить ответ от внешнего сервиса, попробуйте позже.", "llm_error"
 
-    async def _speak(self, rid: str, text: str, source: str) -> None:
+    async def _tts_timeout(self, rid: str) -> None:
+        try:
+            await asyncio.sleep(self.config.tts.timeout_s)
+        except asyncio.CancelledError:
+            return
+        if rid not in self._tts_pending:
+            return
+        self.metrics.inc("tts_timeouts_total")
+        try:
+            await self.host.cancel(rid)
+        except Exception:
+            pass
+        await self._on_host_error({"code": "tts_timeout", "message": "TTS timeout", "id": rid})
+
+    async def _speak_segment(self, rid: str, text: str) -> None:
         if self._ws is None or self._ws.closed:
             return
+        if not text or not text.strip():
+            log.debug("пустой текст для TTS (%s) — пропуск", rid)
+            return
+        if not self._tts_pending and not self._tts_stream_open:
+            await self._start_speech()
         self.metrics.inc("tts_requests_total")
-        await self.send_ws_json({"type": "led", "state": "speaking"})
-        await self.send_ws_json({"type": "duck", "target": self.config.audio.duck_level})
+        self._pending_text[rid] = text
+        self._tts_pending.add(rid)
         try:
             await self.host.tts_request(rid, text)
+            if rid in self._tts_pending:
+                old = self._tts_timeouts.pop(rid, None)
+                if old and not old.done():
+                    old.cancel()
+                self._tts_timeouts[rid] = asyncio.create_task(self._tts_timeout(rid))
         except Exception as exc:
+            self._tts_pending.discard(rid)
             self.metrics.inc("tts_errors_total")
             self.metrics.inc("text_fallbacks_total")
             log.warning("TTS request error: %s", type(exc).__name__)
             self.text_sink.deliver(text, source="tts_fallback", delivery_id=rid)
             await self.send_ws_json({"type": "assistant_reply", "id": rid, "text": text, "source": "tts_fallback"})
-            await self.send_ws_json({"type": "duck", "target": 1.0})
-            await self.send_ws_json({"type": "led", "state": "idle"})
+            if not self._tts_pending and not self._tts_stream_open:
+                await self.send_ws_json({"type": "duck", "target": 1.0})
+                await self.send_ws_json({"type": "led", "state": "idle"})
+
+    async def _speak(self, rid: str, text: str, source: str) -> None:
+        await self._speak_segment(rid, text)
 
     # ---------- HTTP endpoints ----------
     async def http_health(self, request: web.Request) -> web.Response:

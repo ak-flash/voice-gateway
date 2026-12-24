@@ -135,3 +135,27 @@ def test_validate_mic_payload_lengths():
     # 3 канала: 50 мс = 4800 байт, 40 мс = 3840
     assert validate_mic_payload(FRAME_MIC_REF, bytes(4800)) == 50
     assert validate_mic_payload(FRAME_MIC_REF, bytes(3840)) == 40
+
+
+def test_timestamp_jitter_does_not_insert_zeros():
+    rb = Rebuffer()
+    seq = 1
+    ts = 1000
+    for i in range(20):
+        ticks = rb.push(pcm(800), seq=seq, ts_ms=ts)
+        assert len(ticks) == 1
+        seq += 1
+        ts += 35 if i % 3 == 0 else 57  # джиттер до ±15 мс
+    assert rb.stats.inserted_samples == 0
+    assert rb.stats.seq_gaps == 0
+    assert rb.buffered_samples() == 0
+
+
+def test_large_timestamp_gap_inserts_zeros():
+    rb = Rebuffer()
+    assert len(rb.push(pcm(800), seq=1, ts_ms=1000)) == 1
+    ticks = rb.push(pcm(800), seq=2, ts_ms=1100)
+    assert rb.stats.inserted_samples == 800
+    assert rb.stats.seq_gaps == 1
+    assert len(ticks) == 2
+    assert rb.buffered_samples() == 0

@@ -3,7 +3,7 @@
 Статус: выполняется по мере реализации. Дата локального прогона: 2026-12-24.
 
 ## Что проверено локально
-- `python -m pytest server/tests -q`: **88 passed** (Python 3.13, `.venv`).
+- `python -m pytest server/tests -q`: **131 passed** (Python 3.13, `.venv`, 2026-12-24).
   - конфиг/валидация/маскирование секретов; реестр модулей и изоляция ошибок;
   - ребуфер: 50 мс → 800 сэмплов float32, compat 40 мс, переполнение/drop oldest, underrun,
     timestamp/seq gaps, WS v1/legacy-кадры, ошибки длины/версии/тега;
@@ -15,6 +15,10 @@
     TTS failure → текстовый fallback + `/last`, ducking музыки (`duck`), HA-маршрут, HA miss → каскад general/уточнение,
     general без LLM → отказ, general с LLM (fake) → ответ + SQLite external=1, ASR-инжект → музыка;
   - внешний LLM: fake OpenAI-сервер (успех, retry 500, timeout, stream SSE, circuit breaker, no-key);
+    TLS/SSRF-валидация `base_url` (https по умолчанию, запрет credentials/private/loopback/link-local,
+    DNS-резолв, запрет redirects, dev-флаг `LLM_ALLOW_INSECURE_HTTP` только для localhost/тестов);
+  - стриминг `general_query` → `stream_chat` → сегментатор предложений → ранний TTS по сегментам
+    (`llm_stream_requests_total`, 2 TTS-запроса), fallback без ключа/при ошибке;
   - TTS-пайплайн: float32→s16le/clipping/NaN, ресемплинг 24↔16 кГц, чанки по 4800 байт,
     `is_last`/remainder, пустой текст/чанк, cancel/clear;
   - Яндекс Музыка (fake player): команды, поиск/радио, без токена disabled, auth-ошибка degraded,
@@ -25,6 +29,19 @@
     `STARTED`/`query_text`/`REPLY`, voice_played, bad handshake, перезапуск host и reconnect);
   - overlay конфигов: deep merge, сохранение ключей/`current_room`, `local_debug_enabled: false`,
     `debug_dump_prompt: false`, stub-графы; журнал SQLite: только метаданные, retention, backup/restore;
+  - опасные домены lock/alarm/garage: подтверждение «да»/отмена «нет», без подтверждения HA не вызывается;
+  - опасные домены и fallback при недоступном HA задокументированы в `docs/ha-check.md`;
+  - мониторинг: `/health` содержит `alerts` (host/ha/music/llm), переходы ok↔down/degraded и recovery,
+    webhook-алерты, периодический запуск/остановка;
+  - таймауты HA/TTS: cancel + текстовый fallback, `tts_timeouts_total`; ошибка модели host
+    (`tts_model_not_loaded`/`model_not_loaded`) не роняет gateway, пишется в `/health.host.last_error`;
+  - TTS: недоступен (`fail_tts`), модель не загрузилась, пустой текст пропускается, пустой аудиочанк
+    не эмитится;
+  - IPC: handshake timeout, model error callback, cancel TTS, reconnect после перезапуска host;
+  - mock HA (`scripts/mock_ha.py`: `/api/`, `/api/mcp/assist`, `tools/list`, `tools/call`) и mock LLM
+    (`scripts/mock_llm.py`: chat/stream/fail/malformed) протестированы; CI содержит кэш host-сборки;
+  - приватность: фраза не попадает в логи/SQLite, маскирование секретов/Bearer, флаги отладки
+    выключены во всех оверлеях, `.env`/`models/`/`data/` исключены из git и Docker-образа;
   - Vosk baseline: `VoskAsr` (PCM16/WAV/wake filter/WER), `VoskHost` E2E по WS (`GIGAEDGE_HOST_MODE=vosk`),
     валидация `VOSK_MODEL_DIR`/`VOSK_WAKE_WORDS` (fake Vosk).
 - Smoke `scripts/ws_test_client.py` на запущенном gateway (mock): stream 50 мс, `--bad-token` → 401,
@@ -60,3 +77,23 @@
 5. Отказ TTS/host → ответ через текстовый сток без потери сессии.
 6. Smoke 24 ч: обрывы сети/HA/LLM/колонки, перезапуск контейнеров, ротация логов, отсутствие
    фраз/промптов/секретов в логах и сырого аудио на диске.
+
+
+## Фактические прогоны (2026-12-24)
+- `pytest server/tests -q`: **131 passed** (15.0 с), `python -m compileall -q server scripts` — OK.
+- `WS_TOKEN=test docker compose config` — OK (локальный docker daemon отсутствует, образы не собирались).
+- 10-минутный soak (`scripts/soak_test.py --duration 600 --sample-s 5`): `ok: true`, 12000/12000
+  тиков (600 с, 1×), overrun/underrun/dropped/inserted = 0, CPU 3.43 с (0.57% одного ядра),
+  max RSS 87.5 МБ, 121 замер, `client_returncode=0`.
+- LLM-сценарии (`scripts/llm_scenarios.py`, mock OpenAI-сервер): 10/10 общих ответов,
+  10/10 некорректных ответов обработаны как `LlmError`, 10/10 таймаутов ~121 мс; `ok: true`.
+  Повторить с реальным ключом после закрытия 0.1.6 (`--base-url ... --api-key ...`).
+- Vosk baseline: реальная модель `vosk-model-small-ru-0.22` — smoke OK; WER/сравнение с GigaAM —
+  после записи речевого корпуса и сборки host.
+- Не проверено локально (нужны доступы/железо): реальный HA 2026.9 и exposed-сущности (0.1.2–0.1.3),
+  Яндекс Музыка (0.1.4), сеть `.30` (0.1.5), внешний LLM через прокси (0.1.6), скачивание моделей HF
+  (0.2.3), сборка SDK/реальные графы A/B/C (2.1.1–2.1.3, 2.1.5, 2.2.2, 2.2.4, 2.2.6–2.2.8,
+  3.2.3, 3.2.5), реальный EOU/`reply_played`/`suppress_wake_on_reply` (2.2.5, 2.2.9), 24-часовой
+  smoke/SLO/нагрузка (5.2.1–5.2.3, 5.2.5), реальная сборка host в Docker (нет daemon).
+- `virtual_house` из GigaEdge SDK (`example/offline_assistant/virtual_house/house.py`) не запускался:
+  SDK склонирован в `/tmp`, для локальных тестов используется облегчённый `scripts/mock_ha.py`.

@@ -9,6 +9,8 @@ from typing import Any, AsyncIterator
 
 import aiohttp
 
+from server.core.security import UrlSecurityError, validate_llm_target
+
 log = logging.getLogger("llm")
 
 
@@ -46,6 +48,7 @@ class OpenAiCompatibleProvider:
         max_retries: int = 1,
         circuit_failures: int = 3,
         circuit_cooldown_s: float = 30.0,
+        allow_insecure_http: bool = False,
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
@@ -55,6 +58,7 @@ class OpenAiCompatibleProvider:
         self.max_retries = max_retries
         self.circuit_failures = circuit_failures
         self.circuit_cooldown_s = circuit_cooldown_s
+        self.allow_insecure_http = allow_insecure_http
         self._failures = 0
         self._open_until = 0.0
 
@@ -62,9 +66,19 @@ class OpenAiCompatibleProvider:
     def configured(self) -> bool:
         return bool(self.base_url and self.api_key and self.model)
 
+    @property
+    def circuit_open(self) -> bool:
+        return self._failures >= self.circuit_failures and time.monotonic() < self._open_until
+
     def _check_circuit(self) -> None:
-        if self._failures >= self.circuit_failures and time.monotonic() < self._open_until:
+        if self.circuit_open:
             raise CircuitOpen("circuit breaker открыт: внешний LLM временно недоступен")
+
+    async def _validate_target(self) -> None:
+        try:
+            await validate_llm_target(self.base_url, allow_insecure_http=self.allow_insecure_http)
+        except UrlSecurityError as exc:
+            raise LlmError(str(exc)) from exc
 
     def _on_failure(self) -> None:
         self._failures += 1
@@ -82,6 +96,7 @@ class OpenAiCompatibleProvider:
         if not self.configured:
             raise LlmNotConfigured("внешний LLM не настроен (нет ключа/base_url)")
         self._check_circuit()
+        await self._validate_target()
         url = f"{self.base_url}/chat/completions"
         payload = {"model": self.model, "messages": messages, "temperature": temperature, "stream": False}
         last_exc: Exception | None = None
@@ -90,8 +105,11 @@ class OpenAiCompatibleProvider:
             try:
                 timeout = aiohttp.ClientTimeout(total=self.timeout_s)
                 async with aiohttp.ClientSession(timeout=timeout) as session:
-                    async with session.post(url, json=payload, headers=self._headers(), proxy=self.proxy) as resp:
+                    async with session.post(url, json=payload, headers=self._headers(), proxy=self.proxy,
+                                            allow_redirects=False) as resp:
                         body = await resp.text()
+                        if 300 <= resp.status < 400:
+                            raise LlmError(f"LLM redirect запрещён: {resp.status}")
                         if resp.status >= 500 and attempt < self.max_retries:
                             raise aiohttp.ClientResponseError(resp.request_info, resp.history, status=resp.status)
                         if resp.status >= 400:
@@ -109,7 +127,7 @@ class OpenAiCompatibleProvider:
                 last_exc.__cause__ = exc
             except LlmError as exc:
                 last_exc = exc
-            except (aiohttp.ClientError, json.JSONDecodeError, KeyError) as exc:
+            except (aiohttp.ClientError, json.JSONDecodeError, KeyError, TypeError, AttributeError, IndexError) as exc:
                 last_exc = LlmError(f"ошибка LLM: {type(exc).__name__}")
             if attempt < self.max_retries:
                 await asyncio.sleep(0.2 * (attempt + 1))
@@ -121,12 +139,16 @@ class OpenAiCompatibleProvider:
         if not self.configured:
             raise LlmNotConfigured("внешний LLM не настроен")
         self._check_circuit()
+        await self._validate_target()
         url = f"{self.base_url}/chat/completions"
         payload = {"model": self.model, "messages": messages, "stream": True}
         timeout = aiohttp.ClientTimeout(total=self.timeout_s)
         try:
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(url, json=payload, headers=self._headers(), proxy=self.proxy) as resp:
+                async with session.post(url, json=payload, headers=self._headers(), proxy=self.proxy,
+                                        allow_redirects=False) as resp:
+                    if 300 <= resp.status < 400:
+                        raise LlmError(f"LLM redirect запрещён: {resp.status}")
                     if resp.status >= 400:
                         raise LlmError(f"LLM HTTP {resp.status}")
                     async for raw in resp.content:
@@ -147,6 +169,9 @@ class OpenAiCompatibleProvider:
         except asyncio.TimeoutError as exc:
             self._on_failure()
             raise LlmError("таймаут LLM") from exc
+        except LlmError:
+            self._on_failure()
+            raise
         except aiohttp.ClientError as exc:
             self._on_failure()
             raise LlmError(f"ошибка LLM: {type(exc).__name__}") from exc

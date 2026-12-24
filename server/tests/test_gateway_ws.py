@@ -56,6 +56,20 @@ class FakeLlm:
         await asyncio.sleep(0.01)
         return SimpleNamespace(text=self.answer)
 
+class FakeStreamingLlm:
+    def __init__(self, chunks=("Первый факт. ", "Второй факт.")):
+        self.chunks = list(chunks)
+        self.calls = []
+
+    async def chat(self, messages):  # fallback, не должен использоваться при стриминге
+        raise AssertionError("chat не должен вызываться для потокового провайдера")
+
+    async def stream_chat(self, messages):
+        self.calls.append(messages)
+        for chunk in self.chunks:
+            await asyncio.sleep(0.01)
+            yield chunk
+
 
 async def make_client(tmp_path, *, env=None, llm=None, player=None):
     cfg = make_config(tmp_path, **(env or {}))
@@ -340,5 +354,81 @@ async def test_music_token_missing_returns_clear_error(tmp_path):
         assert "не задан токен" in reply["text"]
         assert gw.music.state.value == "disabled"
         await recv_until(ws, lambda m, d: m.type == WSMsgType.TEXT and d.get("type") == "led" and d.get("state") == "idle")
+    finally:
+        await client.close()
+
+
+async def test_general_query_streams_llm_to_tts_segments(tmp_path):
+    llm = FakeStreamingLlm()
+    gw, client = await make_client(
+        tmp_path,
+        env={"LLM_ENABLED": "true", "OPENAI_API_KEY": "k"},
+        llm=llm,
+    )
+    try:
+        ws = await ws_connect(client)
+        await recv_json(ws)
+        await ws.send_json({"type": "text", "text": "расскажи интересный факт"})
+        msgs = await recv_until(
+            ws, lambda m, d: m.type == WSMsgType.TEXT and d.get("type") == "assistant_reply"
+        )
+        reply = [d for t, d in msgs if t == WSMsgType.TEXT and d.get("type") == "assistant_reply"][0]
+        assert reply["text"] == "Первый факт. Второй факт."
+        assert reply["source"] == "llm"
+        idle = [d for t, d in msgs if t == WSMsgType.TEXT and d.get("type") == "led" and d.get("state") == "idle"]
+        if not idle:
+            await recv_until(
+                ws, lambda m, d: m.type == WSMsgType.TEXT and d.get("type") == "led" and d.get("state") == "idle"
+            )
+        tts = [r for r in gw.host.requests if r["type"] == "tts"]
+        assert [r["text"] for r in tts] == ["Первый факт.", "Второй факт."]
+        assert gw.metrics.counters["llm_stream_requests_total"] == 1
+        assert gw.metrics.counters["tts_requests_total"] == 2
+        assert any(t == WSMsgType.BINARY for t, _ in msgs)
+        await ws.close()
+    finally:
+        await client.close()
+
+
+async def test_session_events_forwarded_and_text_without_wake_word(tmp_path):
+    gw, client = await make_client(tmp_path)
+    try:
+        ws = await ws_connect(client)
+        await recv_json(ws)
+        # события сессии STARTED/REPLY пробрасываются в WS
+        await gw.host.on_session_event("STARTED", "s1")
+        await gw.host.on_session_event("REPLY", "s1")
+        ev1 = await recv_json(ws)
+        ev2 = await recv_json(ws)
+        assert ev1 == {"type": "session_event", "event": "STARTED", "session_id": "s1"}
+        assert ev2 == {"type": "session_event", "event": "REPLY", "session_id": "s1"}
+        # текстовая команда без wake word работает сразу
+        await ws.send_json({"type": "text", "text": "пауза"})
+        msgs = await recv_until(
+            ws, lambda m, d: m.type == WSMsgType.TEXT and d.get("type") == "assistant_reply"
+        )
+        reply = [d for t, d in msgs if t == WSMsgType.TEXT and d.get("type") == "assistant_reply"][0]
+        assert reply["source"] == "music" and reply["text"] == "Поставила на паузу"
+        await ws.close()
+    finally:
+        await client.close()
+
+
+async def test_music_and_general_do_not_call_ha_host(tmp_path):
+    llm = FakeLlm("Общий ответ.")
+    gw, client = await make_client(
+        tmp_path, env={"LLM_ENABLED": "true", "OPENAI_API_KEY": "k"}, llm=llm
+    )
+    try:
+        ws = await ws_connect(client)
+        await recv_json(ws)
+        for phrase in ("пауза", "почему небо синее"):
+            await ws.send_json({"type": "text", "text": phrase})
+            await recv_until(
+                ws, lambda m, d: m.type == WSMsgType.TEXT and d.get("type") == "assistant_reply"
+            )
+        assert [r for r in gw.host.requests if r["type"] == "text"] == []
+        assert gw.metrics.counters["ha_requests_total"] == 0
+        await ws.close()
     finally:
         await client.close()

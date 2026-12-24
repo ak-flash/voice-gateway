@@ -63,7 +63,10 @@ class Rebuffer:
             if delta_ms > 0:
                 expected = int(round(self.sample_rate * delta_ms / 1000))
                 missing = expected - len(samples)
-                if missing > 0:
+                # Джиттер timestamp агента (планировщик/сеть) не должен порождать вставку нулей:
+                # реально потерянный кадр 40-50 мс даёт пропуск >= 640 сэмплов.
+                jitter_tolerance = max(int(self.sample_rate * 5 / 1000), int(self.tick_samples * 0.4))
+                if missing > jitter_tolerance:
                     # потерянные сэмплы: ограничиваем вставку разумным максимумом
                     gap = min(missing, self.max_samples)
                     samples = np.concatenate([samples, np.zeros(gap, dtype=np.int16)])

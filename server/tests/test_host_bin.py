@@ -168,3 +168,27 @@ async def test_cpp_host_reconnect_after_restart(host_binary, tmp_path):
 
 async def _append(lst, item):
     lst.append(item)
+
+
+async def test_cpp_host_cancel_suppresses_tts(host_binary, tmp_path):
+    sock = tmp_path / "gigaedge.sock"
+    proc = await start_host(host_binary, sock)
+    host = GigaEdgeIpcHost(str(sock), reconnect_delay_s=0.1)
+    starts, chunks, ends = [], [], []
+    host.on_tts_start = lambda msg: _append(starts, msg)
+    host.on_tts_chunk = lambda rid, samples, is_last: _append(chunks, (rid, len(samples), is_last))
+    host.on_tts_end = lambda rid: _append(ends, rid)
+    await host.start()
+    try:
+        await wait_for(lambda: host.connected)
+        await host.cancel("tts-cancelled")
+        await asyncio.sleep(0.05)
+        await host.tts_request("tts-cancelled", "Привет")
+        await asyncio.sleep(0.2)
+        assert chunks == []
+        assert ends == []
+    finally:
+        await host.stop()
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=3)

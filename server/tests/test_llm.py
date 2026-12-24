@@ -42,7 +42,7 @@ async def _start_llm_server():
 async def test_chat_success():
     runner, url = await _start_llm_server()
     try:
-        p = OpenAiCompatibleProvider(base_url=url, api_key="k", model="m", timeout_s=5)
+        p = OpenAiCompatibleProvider(base_url=url, api_key="k", allow_insecure_http=True, model="m", timeout_s=5)
         r = await p.chat([{"role": "user", "content": "привет"}])
         assert r.text == "echo: привет"
         assert r.tokens == 7
@@ -61,7 +61,7 @@ async def test_not_configured():
 async def test_retry_on_500_then_error():
     runner, url = await _start_llm_server()
     try:
-        p = OpenAiCompatibleProvider(base_url=url, api_key="k", model="m", timeout_s=5, max_retries=1)
+        p = OpenAiCompatibleProvider(base_url=url, api_key="k", allow_insecure_http=True, model="m", timeout_s=5, max_retries=1)
         with pytest.raises(LlmError):
             await p.chat([{"role": "user", "content": "fail"}])
     finally:
@@ -71,7 +71,7 @@ async def test_retry_on_500_then_error():
 async def test_timeout():
     runner, url = await _start_llm_server()
     try:
-        p = OpenAiCompatibleProvider(base_url=url, api_key="k", model="m", timeout_s=0.2, max_retries=0)
+        p = OpenAiCompatibleProvider(base_url=url, api_key="k", allow_insecure_http=True, model="m", timeout_s=0.2, max_retries=0)
         with pytest.raises(LlmError, match="таймаут"):
             await p.chat([{"role": "user", "content": "slow"}])
     finally:
@@ -81,7 +81,7 @@ async def test_timeout():
 async def test_stream():
     runner, url = await _start_llm_server()
     try:
-        p = OpenAiCompatibleProvider(base_url=url, api_key="k", model="m", timeout_s=5)
+        p = OpenAiCompatibleProvider(base_url=url, api_key="k", allow_insecure_http=True, model="m", timeout_s=5)
         parts = []
         async for delta in p.stream_chat([{"role": "user", "content": "x"}]):
             parts.append(delta)
@@ -94,7 +94,7 @@ async def test_circuit_breaker_opens():
     runner, url = await _start_llm_server()
     try:
         p = OpenAiCompatibleProvider(
-            base_url=url, api_key="k", model="m", timeout_s=5, max_retries=0,
+            base_url=url, api_key="k", allow_insecure_http=True, model="m", timeout_s=5, max_retries=0,
             circuit_failures=2, circuit_cooldown_s=60,
         )
         for _ in range(2):

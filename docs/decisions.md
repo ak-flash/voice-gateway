@@ -83,3 +83,32 @@
   `vosk-model-small-ru-0.22` проверена smoke-прогоном на 4 тестовых WAV (загрузка/транскрипция без
   ошибок, речи в файлах нет). WER-замер на речевом корпусе и сравнение с GigaAM v4 — после записи
   корпуса и сборки host (задача 2.2.4).
+
+
+## Итог MVP (локальная часть, 2026-12-24)
+
+Реализовано и проверено локально (131 pytest + Go-тесты агента + 10-минутный soak):
+- **Транспорт/агент:** WS v1 (50 мс, 800 сэмплов), lease одного клиента, reconnect с сохранением
+  сессии/музыки, ребуфер с допуском timestamp-джиттера, AEC3-адаптер (livekit), Go-агент amd64/arm64.
+- **Host IPC v1:** Unix socket, handshake/version, 50-мс аудио, text/TTS/cancel/voice_played,
+  события сессии `STARTED`/`REPLY`, `query_text`; C++ stand-in host собирается g++/CMake и покрыт
+  интеграционными тестами (поток, отмена, restart/reconnect, ошибки моделей, handshake timeout).
+- **Маршрутизация:** правила + каскад HA-miss/UNKNOWN (уточнение или general с пометкой «ушло наружу»),
+  Яндекс Музыка отдельным модулем мимо LLM, HA через graph B `text_request`/`assistant_result`,
+  подтверждение опасных доменов lock/alarm/garage.
+- **Внешний LLM:** OpenAI-совместимый провайдер (chat + stream, retries, circuit breaker, SQLite
+  метаданных), TLS/SSRF-валидация `base_url`/DNS, запрет redirects, стриминг → сегментатор → ранний TTS.
+- **TTS/текстовый сток:** VITS-пайплайн 24→16 кГц/s16le, чанки 100 мс, ducking музыки, `voice_played`
+  + таймер-страховка, таймауты/ошибки TTS → cancel + текстовый fallback (`/last` opt-in, HA notify опц.).
+- **Надёжность/наблюдаемость:** `/health`, `/ready`, `/metrics`, SQLite retention/backup, мониторинг
+  компонентов host/HA/музыка/LLM с алертами в лог/webhook; оверлей с выключенной отладкой;
+  mock HA (`scripts/mock_ha.py`), mock LLM (`scripts/mock_llm.py`), сценарии LLM 10/10/10, soak.
+- **Vosk baseline:** реальная модель `vosk-model-small-ru-0.22` для офлайн-тестов/сравнения; production
+  ASR — GigaAM v4 после сборки SDK.
+
+Остаются внешние блокеры (не код): токены/доступы HA 2026.9, Яндекс Музыки, внешнего LLM, SSH/сеть
+`.30`; скачивание и сверка моделей HF; сборка реального GigaEdge SDK и проверка графов A/B/C,
+EOU/`reply_played`/`suppress_wake_on_reply`, реальные замеры SLO/WER/RTF и 24-часовой smoke.
+
+Опции после MVP (не входят в MVP): диктовка/заметки/таймеры, сохранение транскриптов, админка,
+локальная LLM для общих вопросов, альтернативные TTS (Piper/Silero), кнопки/LED, GigaEdge Enhance.

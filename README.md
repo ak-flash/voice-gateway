@@ -14,7 +14,8 @@ WebSocket → локальный стек GigaEdge SDK (wake word, ASR, EOU, TTS
   CMake; реальный SDK-движок подключается после сборки SDK, см. `giga-edge-host/README.md`).
 - `config/` — `config.yaml`, оверлей графов `config/overlay/`, `models.lock` с ревизиями/хэшами моделей.
 - `scripts/` — `apply_overlay.py`, `gen_models_lock.py`, `make_test_wavs.py`, `ws_test_client.py`,
-  `vosk_benchmark.py` (baseline Vosk для сравнения с GigaAM v4).
+  `soak_test.py`, `llm_scenarios.py`, `mock_ha.py`, `mock_llm.py`, `vosk_benchmark.py`
+  (baseline Vosk для сравнения с GigaAM v4).
 - `docs/` — решения, протоколы WS/IPC, проверки HA/музыки/лицензий, SLO, приёмка.
 - `tests/` — обезличенный корпус фраз и тестовые WAV.
 
@@ -28,6 +29,11 @@ cp .env.example .env && chmod 600 .env
 # в другом терминале:
 .venv/bin/python -m pytest server/tests -q
 .venv/bin/python scripts/ws_test_client.py --token <WS_TOKEN> --duration 5
+# локальные mock-сервисы (HA MCP и OpenAI-совместимый LLM) для ручных проверок:
+.venv/bin/python scripts/mock_ha.py --port 8124
+.venv/bin/python scripts/mock_llm.py --port 9000
+.venv/bin/python scripts/llm_scenarios.py            # 10 общих / 10 некорректных / 10 таймаутов
+.venv/bin/python scripts/soak_test.py --duration 600 # WS soak + CPU/RSS/потери
 ```
 Проверки: `make lint`, `make test`, `make host`, `make host-cmake`. WS слушает `:8765/ws`,
 health/metrics — `:8080/health`, `/ready`, `/metrics`, `/last` (opt-in).
@@ -78,7 +84,10 @@ healthcheck и ротация json-логов). Для production заменит
 - `YANDEX_MUSIC_TOKEN` — без токена модуль музыки в состоянии `disabled`, остальной контур работает;
   при истёкшем токене — `degraded` с инструкцией переавторизации.
 - `LLM_ENABLED=true` + `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`, опционально `HTTP_PROXY`.
-  Без ключа общие вопросы получают отказ, HA и музыка работают.
+  Без ключа общие вопросы получают отказ, HA и музыка работают. `OPENAI_BASE_URL` обязан быть HTTPS
+  (кроме `LLM_ALLOW_INSECURE_HTTP=true` для локальных тестов), без credentials и private/loopback/
+  link-local адресов; redirects запрещены. Таймауты: `LLM_TIMEOUT_S`, `TTS_TIMEOUT_S`; мониторинг:
+  `MONITOR_INTERVAL_S`, `ALERT_WEBHOOK_URL`.
 - HA: `HA_URL`/`HA_TOKEN` для текстового notify, `GIGAEDGE_HA_URL`/`GIGAEDGE_HA_TOKEN` для host
   (MCP `/api/mcp/assist`, HA ≥ 2026.9, exposed Assist-сущности — первичный allowlist).
 - Конфиг: `config/config.yaml` + переменные окружения (env имеет приоритет), валидация на старте с

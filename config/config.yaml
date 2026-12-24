@@ -23,12 +23,16 @@ host:
   vosk_model_dir: ./models/vosk-model-small-ru-0.22
   vosk_wake_words: []       # например ["гига ёж"]; пусто = принимать любую речь
 
+tts:
+  timeout_s: 15             # страховка: при отсутствии tts_end — cancel + текстовый fallback
+
 llm:
   enabled: false
   base_url: https://api.openai.com/v1
   model: gpt-4o-mini
   timeout_s: 20
   fallback_on_ha_miss: true
+  allow_insecure_http: false # true только для локальных тестов (http/private)
 
 music:
   enabled: true
@@ -38,6 +42,11 @@ text:
   ha_notify_enabled: false
   ha_url: ""                 # например http://192.168.1.33:8123
   ha_token: ""               # HA_TOKEN
+
+monitor:
+  interval_s: 30            # 0 = монитор выключен
+  webhook_url: ""           # опциональный webhook для алертов (POST JSON)
+  webhook_timeout_s: 3
 
 storage:
   data_dir: ./data

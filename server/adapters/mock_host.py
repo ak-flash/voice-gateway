@@ -78,7 +78,7 @@ class MockGigaEdgeHost:
         if self.on_assistant_result:
             await self.on_assistant_result(result)
 
-    async def tts_request(self, request_id: str, text: str, voice: str = "voice_1") -> None:
+    async def tts_request(self, request_id: str, text: str, voice: str = "voice_2") -> None:
         self.requests.append({"type": "tts", "id": request_id, "text": text, "voice": voice})
         if self.fail_tts:
             if self.on_error:

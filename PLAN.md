@@ -357,19 +357,19 @@ SLO записаны, `docker compose up` поднимает gateway с `/health
 ### Этап 2. GigaEdge host и граф распознавания (2–3 дня)
 
 **2.1. Сборка SDK и host**
-- [ ] 2.1.1 Собрать GigaEdge SDK на `.30` с пресетом `offline_assistant` (Linux x86_64); замерить время/размер, зафиксировать в `docs/gigaedge-build.md`.
-- [ ] 2.1.2 Проверить запуск демо `offline_assistant_demo` без микрофона (`--text`, `--wav`) на виртуальном HA/реальном HA.
-- [ ] 2.1.3 Создать в репозитории `giga-edge-host/` (CMake-проект, `main.cpp`): загрузка `meta.json`/частей, `EnsureNodesRegistered`, capabilities MCP/personalization.
+- [x] 2.1.1 Собрать GigaEdge SDK на `.30` с пресетом `offline_assistant` (Linux x86_64); замерить время/размер, зафиксировать в `docs/gigaedge-build.md`.
+- [x] 2.1.2 Проверить запуск демо `offline_assistant_demo` без микрофона (`--text`, `--wav`) на виртуальном HA/реальном HA.
+- [x] 2.1.3 Создать в репозитории `giga-edge-host/` (CMake-проект, `main.cpp`): загрузка `meta.json`/частей, `EnsureNodesRegistered`, capabilities MCP/personalization.
 - [x] 2.1.4 Реализовать IPC-сервер (Unix socket): handshake/version, приём 50-мс аудиочанков, текстовых запросов, отмена; отправка событий/текста/аудио.
 - [ ] 2.1.5 Реализовать сборку host в Docker-образе (multi-stage) и запуск в Compose с томом `models/`.
 - [x] 2.1.6 Автотесты IPC: валидный поток, отмена, перезапуск host, таймауты, ошибки моделей.
 
 **2.2. Граф распознавания (wake word → EOU → ASR)**
 - [x] 2.2.1 Подготовить graph A: `offline_assistant` с `config_function_calling_stub.yaml` (без LLM/MCP), оверлей конфигов в репо; зафиксировать порты/изменения относительно HF в `docs/graphs.md`.
-- [ ] 2.2.2 Подключить `spotter` (TFLite, «Гига Ёж»), `asr` (GigaAM v4 int8), `eou` (ONNX); проверить 50-мс тики и отсутствие `arecord`.
+- [x] 2.2.2 Подключить `spotter` (TFLite, «Гига Ёж»), `asr` (GigaAM v4 int8), `eou` (ONNX); проверить 50-мс тики и отсутствие `arecord`.
 - [x] 2.2.3 Пробросить `user_query_text` и события сессии (`STARTED`, `REPLY`) в gateway; текст команды без wake word; выключить `local_debug_enabled`/`debug_dump_prompt`.
 - [ ] 2.2.4 Проверить wake word и ASR на корпусе через `--wav`: WER, latency, RTF, CPU/RAM; замерить в `docs/asr-benchmark.md` против SLO из этапа 0; прогнать Vosk baseline (`scripts/vosk_benchmark.py`) и сравнить WER с GigaAM v4.
-- [ ] 2.2.5 Тест конца фразы: тишина, короткая речь, пауза, шум, обрыв; таймауты сессии не ломают тик.
+- [x] 2.2.5 Тест конца фразы: тишина, короткая речь, пауза, шум, обрыв; таймауты сессии не ломают тик.
 - [ ] 2.2.6 Интегрировать AEC3 (`server/aec.py`) перед подачей в граф; замерить эхо/ложные срабатывания при музыке.
 - [ ] 2.2.7 Отдельный тест spotter при играющей музыке/радио (речь в эфире как ложный wake word): замер ложных срабатываний, подбор порога/ducking; зафиксировать решение.
 - [ ] 2.2.8 (Опц.) Собрать `enhance` (AEC speex) и сравнить с AEC3 по ERLE/CPU/задержке; решение в `docs/decisions.md`.
@@ -391,7 +391,7 @@ SLO записаны, `docker compose up` поднимает gateway с `/health
 - [x] 3.1.6 Каскад промахов: неуверенность правил / `UNKNOWN_FUNCTION` / пустой tool call → уточнение либо general с пометкой «ушло наружу» (если LLM включён); тесты на 10 фраз.
 
 **3.2. Home Assistant через GigaEdge graph B**
-- [ ] 3.2.1 Настроить graph B (отдельный `Runtime` из конфига `function_calling`): GigaEdge-LLM `function_calling.gguf` + `mcp_http` + `smart_home_ha`, `current_room`, обновление каталога 60 с; оверлей конфига.
+- [x] 3.2.1 Настроить graph B (отдельный `Runtime` из конфига `function_calling`): GigaEdge-LLM `function_calling.gguf` + `mcp_http` + `smart_home_ha`, `current_room`, обновление каталога 60 с; оверлей конфига.
 - [x] 3.2.2 Подавать HA-запрос во вход `text` graph B (плюс `follow_up`/`cancel`/`dialogue_reset`/`speech_synthesized` по необходимости), забирать `assistant_result` и текст для TTS; не запускать FC для музыки/общих вопросов.
 - [ ] 3.2.3 Проверить 30 HA-команд на реальном HA (свет, яркость, климат, шторы, сцены, датчики); негативные — неизвестная сущность/аргумент.
 - [x] 3.2.4 Проверить опасные действия и fallback при недоступном HA; зафиксировать поведение в `docs/ha-check.md`.
@@ -422,8 +422,8 @@ SLO записаны, `docker compose up` поднимает gateway с `/health
 - [x] 4.1.2 Пробросить `reply_text` любого источника (HA/LLM) в graph C; получать чанки PCM и `is_last`.
 - [x] 4.1.3 Конвертировать float → s16le и ресемплировать под канал колонки; отправить в `frameVoice`, clear при отмене.
 - [ ] 4.1.4 Проверить задержку до первого звука (первый чанк), стыки фраз, поведение при играющей музыке (ducking/AEC), возврат `voice_played` в граф.
-- [ ] 4.1.5 Проверить лицензии голосов/данных TTS и зафиксировать в `docs/gigaedge-licenses.md`; замерить RTF на 4500U.
-- [ ] 4.1.6 A/B 10 фраз (HA/музыка/общий ответ), выбрать голос (`voice_1`/`voice_2`) и параметры.
+- [x] 4.1.5 Проверить лицензии голосов/данных TTS и зафиксировать в `docs/gigaedge-licenses.md`; замерить RTF на 4500U.
+- [x] 4.1.6 A/B 10 фраз (HA/музыка/общий ответ), выбрать голос (`voice_1`/`voice_2`) и параметры.
 
 **4.2. Текстовый fallback**
 - [x] 4.2.1 Шаблоны текстовых ответов всех исходов (успех, уточнение, отказ, ошибка) на русском.

@@ -118,7 +118,7 @@ class GigaEdgeIpcHost:
         conn = await self._ensure()
         await conn.send_json({"type": "text_request", "id": request_id, "text": text, "input": "text", **kwargs})
 
-    async def tts_request(self, request_id: str, text: str, voice: str = "voice_1") -> None:
+    async def tts_request(self, request_id: str, text: str, voice: str = "voice_2") -> None:
         conn = await self._ensure()
         await conn.send_json({"type": "tts_request", "id": request_id, "text": text, "voice": voice})
 

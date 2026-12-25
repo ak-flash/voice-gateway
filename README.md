@@ -74,9 +74,10 @@ unzip -q /tmp/vosk-model-small-ru-0.22.zip -d models/
 2. Скачать модели `ai-sage/GigaEdge-Models` (~542 МБ) и `ai-sage/GigaEdge-LLM` (~91 МБ) в `models/`
    и применить оверлей: `python scripts/apply_overlay.py --models models` (обязательно после каждого
    обновления моделей; веса в git не коммитятся, ревизии/размеры/sha256 — в `models.lock`).
-3. Собрать реальный `giga-edge-host` (шаги в `giga-edge-host/README.md`), запустить его с
-   `--socket /run/voice-gateway/gigaedge.sock`, в `.env` задать `GIGAEDGE_HOST_MODE=ipc`.
-   Пока реальный движок не подключён, доступен stand-in режим (эмуляция графов A/B/C для dev/тестов).
+3. Собрать реальный `giga-edge-host` с `-DGIGAEDGE_USE_SDK=ON` (шаги в `giga-edge-host/README.md`),
+   запустить с `--sdk --models /path/to/models --ha-url ... --socket /run/voice-gateway/gigaedge.sock`
+   (токен HA — в `GIGA_EDGE_HA_TOKEN`), в `.env` задать `GIGAEDGE_HOST_MODE=ipc`.
+   Без `--sdk`/`--models` доступен stand-in режим (эмуляция графов A/B/C для dev/тестов).
 
 ## Docker Compose на `.30`
 ```bash
@@ -85,9 +86,11 @@ docker compose up -d --build
 docker compose ps
 curl -s http://127.0.0.1:8080/health
 ```
-Сервисы: `gateway` (порты 8765/8080, тома `models/` ro и `data/`), `giga-edge-host` (образ из
-`giga-edge-host/`, общий volume `gigaedge-run` для Unix socket, лимиты CPU/RAM, restart unless-stopped,
-healthcheck и ротация json-логов). Для production замените stand-in образ host на образ с реальным SDK.
+Сервисы: `gateway` (порты 8765/8080, тома `models/` ro и `data/`), `giga-edge-host` (multi-stage образ
+с реальным GigaEdge SDK, `--sdk --models /models`, `GIGAEDGE_HA_TOKEN`, общий volume `gigaedge-run` для
+Unix socket, лимиты CPU/RAM, restart unless-stopped, healthcheck и ротация json-логов). Образ host
+на `.30` не собирался из-за недоступного Docker daemon; `docker compose config` валиден, а бинарник
+host-sdk проверен на реальных моделях (см. `docs/acceptance.md`).
 
 ## Секреты и настройки
 - `.env` — права `0600`, вне git/образов; `.env.example` — только заглушки. `WS_TOKEN` обязателен

@@ -7,6 +7,10 @@ Overlay mapping:
   graph_a/core.yaml                    -> core/config.yaml
   graph_b/function_calling.yaml        -> function_calling/model/config.yaml
   graph_c/tts.yaml                     -> tts/model/config.yaml
+For graph B/C the overlay may contain a `runtime_root` section: it is merged
+into a separate `runtime.yaml` next to config.yaml so giga-edge-host can load
+the part as a standalone runtime (num_threads + MCP environment for graph B),
+while graph A keeps using config.yaml unchanged.
 Only keys present in the overlay are replaced (deep merge); unknown base files
 are created. Run after every `hf download`.
 """
@@ -23,6 +27,26 @@ MAP = {
     "graph_b/function_calling.yaml": "function_calling/model/config.yaml",
     "graph_c/tts.yaml": "tts/model/config.yaml",
 }
+
+
+RUNTIME_CONFIGS = {
+    "graph_b/function_calling.yaml": "function_calling/model/runtime.yaml",
+    "graph_c/tts.yaml": "tts/model/runtime.yaml",
+}
+
+
+class _QuotedDumper(yaml.SafeDumper):
+    """Все строки — в двойных кавычках: многострочные шаблоны промптов с \\n иначе
+    yaml.safe_dump пишет single-quoted block-скалярами, которые yaml-cpp (SDK) читает
+    с лишними пробелами/переводами строк, ломая промпт graph B."""
+
+
+def _represent_str(dumper: yaml.Dumper, data: str) -> yaml.ScalarNode:
+    return dumper.represent_scalar("tag:yaml.org,2002:str", data, style='"')
+
+
+_QuotedDumper.add_representer(str, _represent_str)
+
 
 
 def deep_merge(base, patch):
@@ -63,17 +87,39 @@ def apply_overlay(models_dir: Path, overlay_dir: Path) -> list[str]:
         base = {}
         if dst.is_file():
             base = yaml.safe_load(dst.read_text(encoding="utf-8")) or {}
+        node_patches = patch.pop("nodes_patch", None) if isinstance(patch, dict) else None
+        runtime_patch = patch.pop("runtime_root", None) if isinstance(patch, dict) else None
         merged = deep_merge(base, patch)
-        # Не затирать настроенный current_room пустым значением из оверлея при обновлении моделей.
-        patch_room = (patch.get("ha_catalog") or {}).get("current_room") if isinstance(patch, dict) else None
-        base_room = ((base.get("ha_catalog") or {}).get("current_room") if isinstance(base, dict) else None)
-        if not patch_room and base_room and isinstance(merged.get("ha_catalog"), dict):
-            merged["ha_catalog"]["current_room"] = base_room
+        if isinstance(node_patches, dict) and isinstance(merged.get("nodes"), list):
+            for node in merged["nodes"]:
+                if not isinstance(node, dict):
+                    continue
+                p = node_patches.get(node.get("name"))
+                if not isinstance(p, dict):
+                    continue
+                params = node.get("params")
+                params = params if isinstance(params, dict) else {}
+                # Не затирать настроенный current_room пустым значением из оверлея.
+                if "current_room" in p and not p["current_room"] and params.get("current_room"):
+                    p = {k: v for k, v in p.items() if k != "current_room"}
+                node["params"] = deep_merge(params, p)
         merged = disable_debug_flags(merged)
         dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_text(yaml.safe_dump(merged, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        dst.write_text(
+            yaml.dump(merged, Dumper=_QuotedDumper, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
         changed.append(rel_dst)
-    # graph A must not run LLM/MCP: copy stub filename into overlay if present.
+        if runtime_patch is not None:
+            runtime_rel = RUNTIME_CONFIGS.get(rel_src)
+            if runtime_rel:
+                runtime_cfg = disable_debug_flags(deep_merge(merged, runtime_patch))
+                runtime_dst = models_dir / runtime_rel
+                runtime_dst.write_text(
+                    yaml.dump(runtime_cfg, Dumper=_QuotedDumper, allow_unicode=True, sort_keys=False),
+                    encoding="utf-8",
+                )
+                changed.append(runtime_rel)
     return changed
 
 

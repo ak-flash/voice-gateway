@@ -2,7 +2,16 @@ services:
   giga-edge-host:
     build: ./giga-edge-host
     restart: unless-stopped
-    command: ["--socket", "/run/voice-gateway/gigaedge.sock"]
+    command:
+      - "--sdk"
+      - "--models"
+      - "/models"
+      - "--socket"
+      - "/run/voice-gateway/gigaedge.sock"
+      - "--ha-url"
+      - "${GIGAEDGE_HA_URL:-http://192.168.1.33:8123/api/mcp/assist}"
+    environment:
+      GIGA_EDGE_HA_TOKEN: ${GIGAEDGE_HA_TOKEN:-}
     volumes:
       - ./models:/models:ro
       - gigaedge-run:/run/voice-gateway

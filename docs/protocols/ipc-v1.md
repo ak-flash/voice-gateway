@@ -19,7 +19,7 @@ type u8 (0x01 = JSON UTF-8, 0x02 = бинарный PCM) | length u32 BE | paylo
 | `audio_chunk` | `seq:u32`, `samples:800` + следующий бинарный фрейм (float32 LE, 3200 байт) | тик graph A |
 | `audio_stop` | — | стоп потока |
 | `text_request` | `id`, `text`, `input:"text"`, `follow_up?`, `cancel?`, `dialogue_reset?`, `gender?` | graph B (HA) |
-| `tts_request` | `id`, `text`, `voice?"voice_1"|"voice_2"` | graph C |
+| `tts_request` | `id`, `text`, `voice?"voice_2"` (также `"voice_1"`) | graph C |
 | `cancel` | `id?` | отмена запроса/синтеза |
 | `voice_played` | `epoch?` | факт окончания воспроизведения (в граф) |
 | `dialogue_reset` | — | сброс сессии B |

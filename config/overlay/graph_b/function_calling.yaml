@@ -1,7 +1,36 @@
 # Оверлей для ai-sage/GigaEdge-LLM function_calling/model/config.yaml.
-# current_room заполнить русским названием комнаты из HA (например, "Гостиная").
-ha_catalog:
-  current_room: ""
-  refresh_period_s: 60
+# nodes_patch применяется к params узлов по name: current_room — русское название
+# комнаты из HA (например, "Гостиная"); пустое значение не затирает настроенную комнату.
+nodes_patch:
+  ha_catalog:
+    current_room: ""
+    refresh_interval_ms: 60000
+# runtime_root попадает только в function_calling/model/runtime.yaml: этот файл
+# giga-edge-host загружает как самостоятельный Runtime (граф B), тогда как graph A
+# использует исходный config.yaml с MCP-окружением из core/config.yaml.
+runtime_root:
+  num_threads: 2
+  model_environments:
+    llm_pool:
+      type: thread_pool
+      thread_pool:
+        threads_count: 1
+        thread_name_prefix: "llm/"
+    mcp:
+      type: mcp
+      mcp:
+        client_name: giga_edge_demo
+        protocol_version: "2025-11-25"
+        client_version: "1.0.0"
+        default_request_timeout_ms: 10000
+        default_tool_call_timeout_ms: 5000
+        default_read_resource_timeout_ms: 10000
+        default_ping_timeout_ms: 10000
+        thread_pool_size: 2
+        resource_hydration:
+          read_resources_on_list: true
+          subscribe_to_subscribable_resources: false
+          preferred_read_resource_match_phrases:
+            - "homeassistant://assist/context-snapshot"
 local_debug_enabled: false
 debug_dump_prompt: false

@@ -33,3 +33,11 @@
 
 ## Модель `ai-sage/GigaEdge-LLM` (HF, ревизия в `models.lock`)
 - `LICENSE.txt` — MIT; `function_calling.gguf` 90 568 288 байт, sha256 в `models.lock`.
+
+## Замер RTF TTS на `.30` (2026-12-25)
+- Host-sdk с реальным graph C, 10 фраз, `voice_1` и `voice_2` по отдельности (VITS, 24 кГц,
+  `threads=2`, `min_lead_ms=400`): RTF wall p50 **0.275 (`voice_1`) / 0.273 (`voice_2`)**,
+  RTF генерации p50 0.159 / 0.145, CPU ~250% одного ядра; first chunk p50 235/250 мс.
+  Подробно — `docs/perf.md`. Выбран `voice_2` (см. A/B 10 фраз).
+- Вывод по лицензиям не изменился: код/модели ASR-MIT, TTS-данные частично CC BY-SA 4.0,
+  формулировка для моделей голоса требует юридической проверки до production.

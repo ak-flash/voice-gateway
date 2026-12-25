@@ -1,4 +1,10 @@
 # Оверлей для ai-sage/GigaEdge-Models tts/model/config.yaml.
-voice: voice_1
+# Голос выбирается входом voice графа C; по итогам A/B 10 фраз (docs/perf.md)
+# выбран voice_2 (он же default в базовом конфиге и персонаже male), параметры
+# VITS: threads=2, min_lead_ms=400, sample_rate=24000 — из базового конфига.
+# runtime_root попадает в tts/model/runtime.yaml — самостоятельный Runtime графа C,
+# которому нужен num_threads (как у core/config.yaml). config.yaml не меняется.
+runtime_root:
+  num_threads: 1
 local_debug_enabled: false
 debug_dump_prompt: false

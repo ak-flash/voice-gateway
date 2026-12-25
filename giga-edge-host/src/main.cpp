@@ -5,6 +5,8 @@
 // Real SDK integration (pinned commit 2b6ffad3c4f07be7a1447f267c1e12009698c6eb) is
 // described in giga-edge-host/README.md; the IPC/transport code below is shared.
 
+#include "engine.h"
+
 #include <arpa/inet.h>
 #include <poll.h>
 #include <signal.h>
@@ -13,8 +15,11 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <mutex>
+#include <memory>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -30,6 +35,13 @@
 #include <string_view>
 #include <vector>
 
+#ifndef GIGAEDGE_WITH_SDK
+std::unique_ptr<IHostEngine> CreateSdkEngine(const std::string&, const std::string&, const std::string&,
+                                             const EngineCallbacks&) {
+  return nullptr;
+}
+#endif
+
 namespace {
 
 constexpr uint8_t kFrameJson = 0x01;
@@ -37,7 +49,11 @@ constexpr uint8_t kFrameBinary = 0x02;
 constexpr size_t kMaxJson = 64 * 1024;
 constexpr size_t kMaxBinary = 256 * 1024;
 constexpr int kProtocolVersion = 1;
+#ifdef GIGAEDGE_WITH_SDK
+constexpr const char* kHostVersion = "0.1.0-sdk";
+#else
 constexpr const char* kHostVersion = "0.1.0-standin";
+#endif
 constexpr double kPi = 3.14159265358979323846;
 
 std::atomic<bool> g_stop{false};
@@ -252,8 +268,18 @@ std::optional<long long> JsonGetInt(const std::string& j, const std::string& key
   return neg ? -v : v;
 }
 
+std::optional<bool> JsonGetBool(const std::string& j, const std::string& key) {
+  auto pos = FindKeyValue(j, key);
+  if (!pos || *pos >= j.size()) return std::nullopt;
+  if (j.compare(*pos, 4, "true") == 0) return true;
+  if (j.compare(*pos, 5, "false") == 0) return false;
+  return std::nullopt;
+}
+
 struct Host {
   int fd = -1;
+  std::mutex write_mu;
+  std::unique_ptr<IHostEngine> engine;
   bool audio_started = false;
   int audio_chunks = 0;
   int speech_chunks = 0;
@@ -261,6 +287,30 @@ struct Host {
   int sample_rate = 16000;
   std::set<std::string> cancelled;
   std::vector<std::string> client_errors;
+
+  bool SendJsonSafe(const std::string& j) {
+    std::lock_guard<std::mutex> lock(write_mu);
+    return SendJson(fd, j);
+  }
+
+  bool SendBinarySafe(const std::string& payload) {
+    std::lock_guard<std::mutex> lock(write_mu);
+    return SendFrame(fd, kFrameBinary, payload);
+  }
+
+  void StartEngine(const std::string& models_dir, const std::string& ha_url, const std::string& ha_token) {
+    EngineCallbacks cb;
+    cb.send_json = [this](const std::string& j) { return SendJsonSafe(j); };
+    cb.send_binary = [this](const std::string& payload) { return SendBinarySafe(payload); };
+    cb.send_json_then_binary = [this](const std::string& j, const std::string& payload) {
+      std::lock_guard<std::mutex> lock(write_mu);
+      return SendJson(fd, j) && SendFrame(fd, kFrameBinary, payload);
+    };
+    engine = CreateSdkEngine(models_dir, ha_url, ha_token, cb);
+    if (!engine) {
+      throw std::runtime_error("host built without GigaEdge SDK (GIGAEDGE_USE_SDK=ON)");
+    }
+  }
 
   void SendError(const std::string& code, const std::string& message, const std::string& id = "") {
     std::string j = "{\"type\":\"error\",\"code\":\"" + JsonEscape(code) + "\",\"message\":\"" +
@@ -322,6 +372,14 @@ struct Host {
   }
 
   void HandleAudioBinary(const std::string& payload) {
+    if (engine) {
+      std::vector<float> samples(payload.size() / sizeof(float));
+      if (!samples.empty()) {
+        std::memcpy(samples.data(), payload.data(), samples.size() * sizeof(float));
+      }
+      engine->audio_chunk(std::move(samples), ++audio_chunks);
+      return;
+    }
     if (!audio_started) return;
     ++audio_chunks;
     if (payload.size() >= sizeof(float)) {
@@ -347,9 +405,24 @@ struct Host {
   void HandleJson(const std::string& j) {
     const std::string type = JsonGetString(j, "type").value_or("");
     if (type == "text_request") {
-      HandleTextRequest(j);
+      if (engine) {
+        engine->text_request(JsonGetString(j, "id").value_or("ha-0"),
+                             JsonGetString(j, "text").value_or(""),
+                             JsonGetBool(j, "follow_up").value_or(false),
+                             JsonGetBool(j, "cancel").value_or(false),
+                             JsonGetBool(j, "dialogue_reset").value_or(false),
+                             JsonGetString(j, "gender").value_or(""));
+      } else {
+        HandleTextRequest(j);
+      }
     } else if (type == "tts_request") {
-      HandleTtsRequest(j);
+      if (engine) {
+        engine->tts_request(JsonGetString(j, "id").value_or("r-0"),
+                            JsonGetString(j, "text").value_or(""),
+                            JsonGetString(j, "voice").value_or(""));
+      } else {
+        HandleTtsRequest(j);
+      }
     } else if (type == "audio_start") {
       audio_started = true;
       audio_chunks = 0;
@@ -357,8 +430,11 @@ struct Host {
       query_emitted = false;
       sample_rate = static_cast<int>(JsonGetInt(j, "rate").value_or(16000));
       const long long tick = JsonGetInt(j, "tick_ms").value_or(50);
+      const long long channels = JsonGetInt(j, "channels").value_or(1);
       if (sample_rate != 16000 || tick != 50) {
         SendError("bad_audio_format", "ожидалось 16000 Гц и тик 50 мс");
+      } else if (engine) {
+        engine->audio_start(sample_rate, static_cast<int>(channels));
       }
     } else if (type == "audio_chunk") {
       // Followed by a binary float32 frame; handled when it arrives.
@@ -366,13 +442,21 @@ struct Host {
       if (samples != 800) SendError("bad_audio_chunk", "ожидалось 800 сэмплов");
     } else if (type == "audio_stop") {
       audio_started = false;
+      if (engine) engine->audio_stop();
     } else if (type == "cancel") {
       auto id = JsonGetString(j, "id");
-      if (id && !id->empty()) cancelled.insert(*id);
-      else cancelled.insert("*");
+      if (engine) {
+        engine->cancel(id.value_or(""));
+      } else if (id && !id->empty()) {
+        cancelled.insert(*id);
+      } else {
+        cancelled.insert("*");
+      }
     } else if (type == "voice_played") {
-      // Реальный host подаёт событие в граф (reply_played / suppress_wake_on_reply).
-    } else if (type == "dialogue_reset" || type == "heartbeat") {
+      if (engine) engine->voice_played();
+    } else if (type == "dialogue_reset") {
+      if (engine) engine->dialogue_reset();
+    } else if (type == "heartbeat") {
       // ok
     } else if (type == "hello") {
       SendError("unexpected_hello", "hello уже выполнен");
@@ -382,7 +466,14 @@ struct Host {
   }
 };
 
-bool Handshake(int fd) {
+struct Args {
+  std::string socket_path = "/run/voice-gateway/gigaedge.sock";
+  std::string models_dir;
+  std::string ha_url;
+  bool standin = false;
+};
+
+bool Handshake(int fd, const std::string& mode) {
   uint8_t kind = 0;
   std::string payload;
   if (!ReadFrame(fd, kind, payload) || kind != kFrameJson) return false;
@@ -394,14 +485,25 @@ bool Handshake(int fd) {
   }
   return SendJson(fd,
                   "{\"type\":\"hello_ack\",\"protocol\":1,"
-                  "\"capabilities\":[\"asr\",\"ha\",\"tts\",\"ipc\",\"standin\"],"
+                  "\"capabilities\":[\"asr\",\"ha\",\"tts\",\"ipc\",\"" + mode + "\"],"
                   "\"version\":\"" + std::string(kHostVersion) + "\"}");
 }
 
-void ServeClient(int cfd) {
+void ServeClient(int cfd, const Args& args) {
   Host host;
   host.fd = cfd;
-  if (!Handshake(cfd)) return;
+  const std::string mode = (args.standin || args.models_dir.empty()) ? "standin" : "sdk";
+  if (!Handshake(cfd, mode)) return;
+  if (mode == "sdk") {
+    try {
+      const char* token_env = std::getenv("GIGA_EDGE_HA_TOKEN");
+      const std::string token = token_env ? token_env : "";
+      host.StartEngine(args.models_dir, args.ha_url, token);
+    } catch (const std::exception& e) {
+      host.SendError("engine_init", e.what());
+      return;
+    }
+  }
   while (!g_stop.load()) {
     uint8_t kind = 0;
     std::string payload;
@@ -414,13 +516,6 @@ void ServeClient(int cfd) {
   }
 }
 
-struct Args {
-  std::string socket_path = "/run/voice-gateway/gigaedge.sock";
-  std::string models_dir;
-  std::string ha_url;
-  bool standin = true;
-};
-
 Args ParseArgs(int argc, char** argv) {
   Args a;
   for (int i = 1; i < argc; ++i) {
@@ -429,9 +524,10 @@ Args ParseArgs(int argc, char** argv) {
     else if (arg == "--models" && i + 1 < argc) a.models_dir = argv[++i];
     else if (arg == "--ha-url" && i + 1 < argc) a.ha_url = argv[++i];
     else if (arg == "--standin") a.standin = true;
+    else if (arg == "--sdk") a.standin = false;
     else if (arg == "--version") { std::cout << kHostVersion << "\n"; std::exit(0); }
     else if (arg == "--help" || arg == "-h") {
-      std::cout << "usage: giga-edge-host --socket <path> [--models <dir>] [--ha-url <url>] [--standin]\n";
+      std::cout << "usage: giga-edge-host --socket <path> [--models <dir>] [--ha-url <url>] [--sdk|--standin]\n";
       std::exit(0);
     }
   }
@@ -476,9 +572,10 @@ int main(int argc, char** argv) {
     return 1;
   }
   std::cerr << "[host] giga-edge-host " << kHostVersion << " listening on " << args.socket_path
-            << " (standin=1)\n";
+            << " (standin=" << ((args.standin || args.models_dir.empty()) ? 1 : 0) << ")\n";
+  const std::string mode = (args.standin || args.models_dir.empty()) ? "standin" : "sdk";
   std::cout << "{\"status\":\"ready\",\"socket\":\"" << JsonEscape(args.socket_path)
-            << "\",\"mode\":\"standin\"}" << std::endl;
+            << "\",\"mode\":\"" << mode << "\"}" << std::endl;
 
   while (!g_stop.load()) {
     struct pollfd pfd{};
@@ -491,7 +588,7 @@ int main(int argc, char** argv) {
       if (errno == EINTR) continue;
       break;
     }
-    ServeClient(cfd);
+    ServeClient(cfd, args);
     ::close(cfd);
   }
   ::close(sfd);

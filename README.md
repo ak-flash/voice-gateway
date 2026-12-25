@@ -10,12 +10,13 @@ WebSocket → локальный стек GigaEdge SDK (wake word, ASR, EOU, TTS
 - `agent/` — Go-агент колонки (захват/воспроизведение PulseAudio, WS v1, 50 мс кадры, `voice_played`).
 - `server/` — Python 3.12/aiohttp `voice-gateway`: WS-транспорт, lease, ребуфер, AEC, intent-router,
   модуль Яндекс Музыки, внешний LLM, TTS-пайплайн, текстовый сток, health/metrics.
-- `giga-edge-host/` — C++17 host графов GigaEdge по IPC v1 (сейчас stand-in IPC-сервер и каркас
-  CMake; реальный SDK-движок подключается после сборки SDK, см. `giga-edge-host/README.md`).
+- `giga-edge-host/` — C++17 host графов GigaEdge по IPC v1: реальный SDK-движок
+  (`--sdk --models`, graph A/B/C) и stand-in для dev/тестов, см. `giga-edge-host/README.md`.
 - `config/` — `config.yaml`, оверлей графов `config/overlay/`, `models.lock` с ревизиями/хэшами моделей.
 - `scripts/` — `apply_overlay.py`, `gen_models_lock.py`, `make_test_wavs.py`, `ws_test_client.py`,
   `soak_test.py`, `llm_scenarios.py`, `mock_ha.py`, `mock_llm.py`, `vosk_benchmark.py`
-  (baseline Vosk для сравнения с GigaAM v4).
+  (baseline Vosk для сравнения с GigaAM v4), `spotter_music_test.py` и `aec_music_test.py`
+  (ложные wake на музыке и синтетический AEC+graph A).
 - `docs/` — решения, протоколы WS/IPC, проверки HA/музыки/лицензий, SLO, приёмка.
 - `tests/` — обезличенный корпус фраз и тестовые WAV.
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -76,6 +77,12 @@ func (w *wsClient) sendBinary(tag byte, payload []byte) error {
 	return w.sendPacket(buildAudioPacket(tag, seq, tsMs, payload))
 }
 
+func (w *wsClient) isConnected() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.conn != nil
+}
+
 func (w *wsClient) sendPacket(pkt []byte) error {
 	w.mu.Lock()
 	c := w.conn
@@ -141,6 +148,8 @@ func main() {
 	ledTest := flag.Bool("led-test", false, "Cycle LED animations locally and exit")
 	enableButtons := flag.Bool("buttons", false, "Enable hardware buttons/mic switch handling (off by default)")
 	enableLED := flag.Bool("led", false, "Enable LED ring control (off by default; does not block audio)")
+	testSource := flag.Bool("test-source", false, "Send synthetic 50 ms MIC frames instead of PulseAudio capture (connection test)")
+	testFrames := flag.Int("test-frames", 0, "With -test-source: stop after sending N frames (0 = until signal)")
 	flag.Parse()
 
 	var led *LEDController
@@ -177,14 +186,18 @@ func main() {
 		capChannels = 3
 		capTag = frameMicRef
 	}
-	audio.StartCapture(*captureDev, capChannels, func(pcm []byte) {
-		if micMuted.Load() {
-			return
-		}
-		if err := ws.sendBinary(capTag, pcm); err != nil {
-			log.Printf("[ws] sendBinary err (closing): %v", err)
-		}
-	})
+	if *testSource {
+		go runTestSource(ws, capTag, capChannels, *testFrames, &micMuted)
+	} else {
+		audio.StartCapture(*captureDev, capChannels, func(pcm []byte) {
+			if micMuted.Load() {
+				return
+			}
+			if err := ws.sendBinary(capTag, pcm); err != nil {
+				log.Printf("[ws] sendBinary err (closing): %v", err)
+			}
+		})
+	}
 
 	if *enableButtons {
 		StartInputListener(func(ev ButtonEvent) {
@@ -335,5 +348,51 @@ func main() {
 		audio.ClearVoice()
 		audio.ClearMusic()
 		time.Sleep(backoff)
+	}
+}
+
+
+// testToneFrame builds one 50 ms 16 kHz s16le frame with a 440 Hz sine wave.
+func testToneFrame(channels, seq int) []byte {
+	samples := 16000 * captureFrameMs / 1000
+	frame := make([]byte, samples*2*channels)
+	for i := 0; i < samples; i++ {
+		v := int16(1200 * math.Sin(2*math.Pi*440*float64(seq*samples+i)/16000))
+		for ch := 0; ch < channels; ch++ {
+			off := (i*channels + ch) * 2
+			frame[off] = byte(uint16(v) & 0xff)
+			frame[off+1] = byte(uint16(v) >> 8)
+		}
+	}
+	return frame
+}
+
+func runTestSource(ws *wsClient, tag byte, channels, frames int, micMuted *atomic.Bool) {
+	deadline := time.Now().Add(15 * time.Second)
+	for !ws.isConnected() {
+		if time.Now().After(deadline) {
+			log.Printf("[test-source] no WS connection, exiting")
+			os.Exit(1)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	log.Printf("[test-source] connected, sending synthetic frames (ch=%d tag=0x%02x frames=%d)", channels, tag, frames)
+	ticker := time.NewTicker(captureFrameMs * time.Millisecond)
+	defer ticker.Stop()
+	sent := 0
+	for range ticker.C {
+		if micMuted.Load() {
+			continue
+		}
+		if err := ws.sendBinary(tag, testToneFrame(channels, sent)); err != nil {
+			log.Printf("[ws] sendBinary err: %v", err)
+		}
+		sent++
+		if frames > 0 && sent >= frames {
+			log.Printf("[test-source] sent %d frames, exiting", sent)
+			time.Sleep(250 * time.Millisecond)
+			ws.close()
+			os.Exit(0)
+		}
 	}
 }

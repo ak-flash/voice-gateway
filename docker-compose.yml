@@ -45,8 +45,8 @@ services:
       DATA_DIR: /data
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
-      - "8765:8765"
-      - "8080:8080"
+      - "${WS_PUBLISH_PORT:-8765}:8765"
+      - "${HEALTH_PUBLISH_PORT:-8080}:8080"
     volumes:
       - ./models:/models:ro
       - ./data:/data

@@ -36,7 +36,18 @@ cp .env.example .env && chmod 600 .env
 .venv/bin/python scripts/soak_test.py --duration 600 # WS soak + CPU/RSS/потери
 ```
 Проверки: `make lint`, `make test`, `make host`, `make host-cmake`. WS слушает `:8765/ws`,
-health/metrics — `:8080/health`, `/ready`, `/metrics`, `/last` (opt-in).
+health/metrics — `:8080/health`, `/ready`, `/metrics`, `/last` (opt-in). На `.30` порт 8765 занят
+сервисом AI Панель — для Compose задайте `WS_PUBLISH_PORT=8767` (см. `docs/network-check.md`).
+
+Агент колонки (кросс-сборка и проверка подключения без PulseAudio):
+```bash
+cd agent
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../build/agent-amd64 .
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o ../build/agent-arm64 .
+# синтетический источник 50-мс кадров (40 кадров = 2 с) против локального gateway:
+../build/agent-amd64 --server ws://127.0.0.1:8765/ws --token <WS_TOKEN> \
+  --test-source --test-frames 40 --capture speex
+```
 
 Текстовый сток: `/last` по умолчанию выключен (`LAST_TEXT_ENABLED=true` включает); лог info пишет
 только источник и длину без фраз; HA notify включается `HA_NOTIFY_ENABLED=true` + `HA_URL`/`HA_TOKEN`.

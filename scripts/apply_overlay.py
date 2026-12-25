@@ -34,6 +34,24 @@ def deep_merge(base, patch):
     return copy.deepcopy(patch)
 
 
+_DEBUG_FLAGS = ("local_debug_enabled", "debug_dump_prompt")
+
+
+def disable_debug_flags(obj):
+    """Рекурсивно выключает отладочные флаги во всех узлах конфига."""
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if k in _DEBUG_FLAGS:
+                out[k] = False
+            else:
+                out[k] = disable_debug_flags(v)
+        return out
+    if isinstance(obj, list):
+        return [disable_debug_flags(v) for v in obj]
+    return obj
+
+
 def apply_overlay(models_dir: Path, overlay_dir: Path) -> list[str]:
     changed: list[str] = []
     for rel_src, rel_dst in MAP.items():
@@ -51,6 +69,7 @@ def apply_overlay(models_dir: Path, overlay_dir: Path) -> list[str]:
         base_room = ((base.get("ha_catalog") or {}).get("current_room") if isinstance(base, dict) else None)
         if not patch_room and base_room and isinstance(merged.get("ha_catalog"), dict):
             merged["ha_catalog"]["current_room"] = base_room
+        merged = disable_debug_flags(merged)
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(yaml.safe_dump(merged, allow_unicode=True, sort_keys=False), encoding="utf-8")
         changed.append(rel_dst)

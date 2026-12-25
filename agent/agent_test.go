@@ -101,3 +101,26 @@ func TestBuildAudioPacketV1(t *testing.T) {
 		t.Fatalf("payload mismatch")
 	}
 }
+
+
+func TestTestToneFrameSize(t *testing.T) {
+	for _, ch := range []int{1, 3} {
+		frame := testToneFrame(ch, 0)
+		want := captureChunkBytes(ch)
+		if len(frame) != want {
+			t.Fatalf("channels=%d: len=%d, want %d", ch, len(frame), want)
+		}
+		if allZero(frame) {
+			t.Fatalf("channels=%d: expected non-zero tone", ch)
+		}
+	}
+}
+
+func allZero(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
+}

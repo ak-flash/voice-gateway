@@ -50,3 +50,26 @@ def test_overlay_update_keeps_current_room_and_flags(tmp_path):
     assert cfg["local_debug_enabled"] is False and cfg["debug_dump_prompt"] is False
     tts = yaml.safe_load((models / "tts/model/config.yaml").read_text(encoding="utf-8"))
     assert tts["voice"] == "voice_1" and tts["local_debug_enabled"] is False
+
+
+def test_overlay_disables_nested_debug_flags(tmp_path):
+    models = tmp_path / "model"
+    fc = models / "function_calling/model"
+    fc.mkdir(parents=True)
+    (fc / "config.yaml").write_text(
+        "nodes:\n"
+        "  - name: mcp_completion_pickup\n"
+        "    params:\n"
+        "      local_debug_enabled: true\n"
+        "      debug_dump_prompt: true\n"
+        "  - name: other\n"
+        "    params:\n"
+        "      local_debug_enabled: true\n"
+        "      keep: 7\n",
+        encoding="utf-8",
+    )
+    apply_overlay(models, __import__("pathlib").Path("config/overlay"))
+    cfg = yaml.safe_load((fc / "config.yaml").read_text(encoding="utf-8"))
+    assert all(n["params"]["local_debug_enabled"] is False for n in cfg["nodes"])
+    assert cfg["nodes"][0]["params"]["debug_dump_prompt"] is False
+    assert cfg["nodes"][1]["params"]["keep"] == 7

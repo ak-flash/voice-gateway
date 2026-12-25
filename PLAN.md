@@ -370,7 +370,7 @@ SLO записаны, `docker compose up` поднимает gateway с `/health
 - [x] 2.2.3 Пробросить `user_query_text` и события сессии (`STARTED`, `REPLY`) в gateway; текст команды без wake word; выключить `local_debug_enabled`/`debug_dump_prompt`.
 - [ ] 2.2.4 Проверить wake word и ASR на корпусе через `--wav`: WER, latency, RTF, CPU/RAM; замерить в `docs/asr-benchmark.md` против SLO из этапа 0; прогнать Vosk baseline (`scripts/vosk_benchmark.py`) и сравнить WER с GigaAM v4.
 - [x] 2.2.5 Тест конца фразы: тишина, короткая речь, пауза, шум, обрыв; таймауты сессии не ломают тик.
-- [ ] 2.2.6 Интегрировать AEC3 (`server/aec.py`) перед подачей в граф; замерить эхо/ложные срабатывания при музыке.
+- [ ] 2.2.6 Интегрировать AEC3 (`server/aec.py`) перед подачей в граф; замерить эхо/ложные срабатывания при музыке. Синтетика: ERLE 37–40 дБ, но near-end 0.6×TTS ослабляется на 16 дБ и wake/ASR нестабильны (`scripts/aec_music_test.py`); нужен реальный тракт/настройка усиления.
 - [x] 2.2.7 Отдельный тест spotter при играющей музыке/радио (речь в эфире как ложный wake word): замер ложных срабатываний, подбор порога/ducking; зафиксировать решение.
 - [ ] 2.2.8 (Опц.) Собрать `enhance` (AEC speex) и сравнить с AEC3 по ERLE/CPU/задержке; решение в `docs/decisions.md`.
 - [ ] 2.2.9 Подать факт конца проигрывания (`voice_played`) в граф и проверить `reply_played`/`suppress_wake_on_reply` при сетевой задержке; таймер — только страховка.

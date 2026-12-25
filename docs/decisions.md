@@ -42,7 +42,9 @@
 - **HA:** ≥ 2026.9, MCP `/api/mcp/assist`, exposed Assist-сущности — первичный allowlist; опасные домены
   (lock/alarm/garage) требуют подтверждения в gateway. REST — резерв.
 - **AEC:** базово `server/aec.py` (WebRTC AEC3, 3ch mic+ref, output_gain); GigaEdge Enhance — кандидат на
-  замену после замера ERLE/CPU/задержки.
+  замену после замера ERLE/CPU/задержки. На синтетике ERLE **37–40 дБ**, но near-end речь
+  ослабляется на 10–16 дБ: при near-end 0.6×TTS wake/ASR уже нестабильны. Поэтому усиление AEC и
+  порог near-end проверяются на реальной колонке/микрофоне (2.2.6), `aec_output_gain=12` — на клиппинг.
 - **Оверлей конфигов:** `config/overlay/*` применяется `scripts/apply_overlay.py` после `hf download`;
   скачанные конфиги не правятся вручную. `local_debug_enabled: false`, `debug_dump_prompt: false` во всех
   оверлеях.

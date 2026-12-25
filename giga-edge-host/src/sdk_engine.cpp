@@ -81,6 +81,12 @@ struct PendingB {
   bool follow_up = false;
 };
 
+struct PendingC {
+  std::string id;
+  std::string text;
+  std::string voice;
+};
+
 class SdkEngine final : public IHostEngine {
  public:
   SdkEngine(std::string models_dir, std::string ha_url, std::string ha_token, EngineCallbacks cb)
@@ -148,21 +154,31 @@ class SdkEngine final : public IHostEngine {
   }
 
   void tts_request(const std::string& id, const std::string& text, const std::string& voice) override {
+    // Graph C synthesizes one phrase at a time. Keep queued phrases here instead of
+    // overwriting a single pending slot: streaming LLM segments often arrive faster
+    // than one 50 ms tick, and pushing a new text while VITS is still finishing the
+    // previous phrase hangs the graph (see docs/perf.md).
     std::lock_guard lock(c_mu_);
-    tts_id_ = id;
-    pending_text_c_ = text;
-    if (!voice.empty()) voice_c_ = voice;
-    tts_started_ = false;
-    tts_cancelled_ = false;
+    queue_c_.push_back(PendingC{id, text, voice.empty() ? voice_c_ : voice});
   }
 
   void cancel(const std::string& id) override {
     {
       std::lock_guard lock(c_mu_);
-      if (id.empty() || id == tts_id_) {
-        tts_cancelled_ = true;
-        tts_id_.clear();
-        pending_text_c_.clear();
+      if (id.empty()) {
+        queue_c_.clear();
+        if (tts_busy_) {
+          tts_cancelled_ = true;
+          tts_id_.clear();
+        }
+      } else {
+        queue_c_.erase(
+          std::remove_if(queue_c_.begin(), queue_c_.end(), [&](const PendingC& q) { return q.id == id; }),
+          queue_c_.end());
+        if (id == tts_id_) {
+          tts_cancelled_ = true;
+          tts_id_.clear();
+        }
       }
     }
     {
@@ -397,7 +413,16 @@ class SdkEngine final : public IHostEngine {
       std::string voice;
       {
         std::lock_guard lock(c_mu_);
-        text = std::exchange(pending_text_c_, {});
+        if (!tts_busy_ && !queue_c_.empty()) {
+          PendingC req = std::move(queue_c_.front());
+          queue_c_.pop_front();
+          tts_id_ = req.id;
+          tts_busy_ = true;
+          tts_started_ = false;
+          tts_cancelled_ = false;
+          voice_c_ = req.voice;
+          text = std::move(req.text);
+        }
         voice = voice_c_;
       }
       const int32_t chunk = ++chunk_c_;
@@ -413,7 +438,15 @@ class SdkEngine final : public IHostEngine {
     bool send_start = false;
     {
       std::lock_guard lock(c_mu_);
-      if (tts_cancelled_ || tts_id_.empty()) return;
+      if (tts_cancelled_ || tts_id_.empty()) {
+        // A cancelled phrase still runs to its final chunk inside VITS; release the
+        // queue only then, so the next phrase cannot overlap the aborted synthesis.
+        if (audio.is_last) {
+          tts_busy_ = false;
+          tts_cancelled_ = false;
+        }
+        return;
+      }
       id = tts_id_;
       if (!tts_started_) {
         tts_started_ = true;
@@ -443,6 +476,7 @@ class SdkEngine final : public IHostEngine {
       std::lock_guard lock(c_mu_);
       tts_started_ = false;
       tts_id_.clear();
+      tts_busy_ = false;
     }
   }
 
@@ -483,8 +517,9 @@ class SdkEngine final : public IHostEngine {
   std::mutex c_mu_;
   int32_t chunk_c_ = 0;
   std::string tts_id_;
-  std::string pending_text_c_;
+  std::deque<PendingC> queue_c_;
   std::string voice_c_ = "voice_2";
+  bool tts_busy_ = false;
   bool tts_started_ = false;
   bool tts_cancelled_ = false;
 };

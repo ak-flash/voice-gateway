@@ -30,6 +30,9 @@
   без токена — DISABLED/DEGRADED, остальной контур работает.
 - **Общие вопросы:** только внешний OpenAI-совместимый LLM; без ключа — понятный текстовый отказ.
 - **TTS:** GigaEdge VITS для всех ответов; при ошибке/таймауте — текстовый fallback. Piper исключён из MVP.
+  Голос по умолчанию — **`voice_2`** (A/B 10 фраз, default graph C и персонажа `male`; переключение
+  голоса в одном процессе SDK зависает — используется один голос на процесс). Graph C синтезирует
+  фразы по одной через очередь host: следующий сегмент стриминга LLM подаётся после `is_last`.
 - **Vosk:** добавлен как baseline/offline-ASR для сравнения с GigaAM v4 (`GIGAEDGE_HOST_MODE=vosk`,
   `server/providers/asr_vosk.py`, `server/adapters/vosk_host.py`, `scripts/vosk_benchmark.py`);
   в production-контуре MVP основным ASR остаётся GigaAM v4 в `giga-edge-host`. Модель
@@ -87,7 +90,7 @@
 
 ## Итог MVP (локальная часть, 2026-12-24)
 
-Реализовано и проверено локально (131 pytest + Go-тесты агента + 10-минутный soak):
+Реализовано и проверено локально (134 pytest на 2026-12-25 + Go-тесты агента + 10-минутный soak):
 - **Транспорт/агент:** WS v1 (50 мс, 800 сэмплов), lease одного клиента, reconnect с сохранением
   сессии/музыки, ребуфер с допуском timestamp-джиттера, AEC3-адаптер (livekit), Go-агент amd64/arm64.
 - **Host IPC v1:** Unix socket, handshake/version, 50-мс аудио, text/TTS/cancel/voice_played,

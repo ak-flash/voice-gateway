@@ -94,15 +94,15 @@ async def stream(conn, samples: np.ndarray, on_event) -> None:
             on_event(frame.json())
 
 
-def process_aec(mic: np.ndarray, ref: np.ndarray) -> tuple[np.ndarray, EchoCanceller]:
-    aec = EchoCanceller(stream_delay_ms=AEC_STREAM_DELAY_MS, use_dual_mic=True, output_gain=1.0)
+def process_aec(mic: np.ndarray, ref: np.ndarray, gain: float) -> tuple[np.ndarray, EchoCanceller]:
+    aec = EchoCanceller(stream_delay_ms=AEC_STREAM_DELAY_MS, use_dual_mic=True, output_gain=gain)
     out: list[np.ndarray] = []
     for start in range(0, len(mic) - CHUNK_SAMPLES + 1, CHUNK_SAMPLES):
         block = np.stack(
             [mic[start : start + CHUNK_SAMPLES], mic[start : start + CHUNK_SAMPLES], ref[start : start + CHUNK_SAMPLES]],
             axis=1,
         ).astype(np.int16)
-        clean, _ref, _raw, _clean = aec.process_3ch_40ms(block.tobytes(), gain_override=1.0)
+        clean, _ref, _raw, _clean = aec.process_3ch_40ms(block.tobytes(), gain_override=gain)
         out.append(np.frombuffer(clean, dtype=np.int16).copy())
     return np.concatenate(out).astype(np.float32) / 32768.0, aec
 
@@ -116,6 +116,7 @@ async def main() -> int:
     ap.add_argument("--near-gain", type=float, default=1.0, help="уровень near-end речи относительно TTS")
     ap.add_argument("--echo-gain", type=float, default=0.5, help="уровень эха относительно музыки")
     ap.add_argument("--echo-delay-ms", type=int, default=40)
+    ap.add_argument("--aec-gain", type=float, default=1.0, help="gain_override AEC (production: 11–12)")
     ap.add_argument("--voice", default="voice_2")
     ap.add_argument("--control-text", default="Гига Ёж, включи свет в спальне.")
     ap.add_argument("--expected", default="свет", help="подстрока, которая должна быть в распознанном тексте")
@@ -160,7 +161,7 @@ async def main() -> int:
         rng = np.random.default_rng(3)
         mic = echo + near + rng.normal(0, 10, len(music))
 
-        clean, aec = process_aec(mic, music)
+        clean, aec = process_aec(mic, music, args.aec_gain)
         sl = slice(start, start + len(wake))
 
         def rms(x: np.ndarray) -> float:
@@ -185,6 +186,7 @@ async def main() -> int:
             "near_gain": args.near_gain,
             "echo_gain": args.echo_gain,
             "echo_delay_ms": args.echo_delay_ms,
+            "aec_gain": args.aec_gain,
             "erle_db": aec.last_erle_db,
             "near_rms_in": round(rms(mic[sl]), 0),
             "near_rms_out": round(rms(clean[sl] * 32768.0), 0),

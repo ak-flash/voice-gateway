@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>voice-gateway · отладка</title>
+<style>
+  :root {
+    --bg: #0e1116; --panel: #161b22; --line: #2a313c; --fg: #d7dde5; --dim: #8b96a5;
+    --ok: #4caf7a; --warn: #d9a441; --bad: #d95f5f; --off: #5a6472; --accent: #6aa8ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  header { padding: 14px 20px; border-bottom: 1px solid var(--line);
+           display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: .02em; }
+  .pill { padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; }
+  .pill.ok { color: var(--ok); border-color: var(--ok); }
+  .pill.warn { color: var(--warn); border-color: var(--warn); }
+  .pill.bad { color: var(--bad); border-color: var(--bad); }
+  .pill.off { color: var(--off); }
+  #updated { margin-left: auto; color: var(--dim); font-size: 12px; }
+  main { padding: 16px 20px 40px; display: grid; gap: 14px;
+         grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  section h2 { margin: 0; padding: 10px 14px; font-size: 13px; font-weight: 600;
+               color: var(--dim); border-bottom: 1px solid var(--line); text-transform: uppercase; letter-spacing: .06em; }
+  .body { padding: 10px 14px; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { text-align: left; padding: 3px 0; vertical-align: top; border: 0; }
+  th { color: var(--dim); font-weight: 400; width: 42%; padding-right: 10px; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .muted { color: var(--dim); }
+  .err { color: var(--bad); white-space: pre-wrap; word-break: break-word; }
+  .ok-text { color: var(--ok); }
+  .warn-text { color: var(--warn); }
+  .bad-text { color: var(--bad); }
+  .off-text { color: var(--off); }
+  .wide { grid-column: 1 / -1; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; font-size: 12px; }
+  pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: var(--dim); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>voice-gateway · отладка</h1>
+  <span id="status" class="pill off">загрузка…</span>
+  <span id="ready" class="pill off">ready?</span>
+  <span id="updated"></span>
+</header>
+<main>
+  <section>
+    <h2>Компоненты</h2>
+    <div class="body" id="components"><span class="muted">…</span></div>
+  </section>
+  <section>
+    <h2>Host и транспорт</h2>
+    <div class="body" id="host"><span class="muted">…</span></div>
+  </section>
+  <section>
+    <h2>Счётчики</h2>
+    <div class="body" id="counters"><span class="muted">…</span></div>
+  </section>
+  <section>
+    <h2>Аудио / AEC / TTS</h2>
+    <div class="body" id="audio"><span class="muted">…</span></div>
+  </section>
+  <section>
+    <h2>Последний ответ</h2>
+    <div class="body" id="last"><span class="muted">…</span></div>
+  </section>
+  <section>
+    <h2>Конфигурация</h2>
+    <div class="body" id="config"><span class="muted">…</span></div>
+  </section>
+  <section class="wide">
+    <h2>Алерты</h2>
+    <div class="body" id="alerts"><span class="muted">…</span></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const stateClass = (s) => ({ok:'ok-text', degraded:'warn-text', down:'bad-text', disabled:'off-text', unknown:'muted'}[s] || 'muted');
+const pillClass = (s) => ({ok:'ok', degraded:'warn', down:'bad', disabled:'off', unknown:'off'}[s] || 'off');
+
+function table(obj) {
+  const rows = Object.entries(obj || {}).map(([k, v]) => {
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const s = v.state || v.status || '';
+      const detail = v.detail ?? v.message ?? v.last_error ?? '';
+      const cls = s ? stateClass(s) : '';
+      return `<tr><th>${esc(k)}</th><td><span class="${cls}">${esc(s || JSON.stringify(v))}</span>` +
+             (detail ? ` <span class="muted">${esc(detail)}</span>` : '') + `</td></tr>`;
+    }
+    return `<tr><th>${esc(k)}</th><td class="num">${esc(v)}</td></tr>`;
+  }).join('');
+  return rows ? `<table>${rows}</table>` : '<span class="muted">нет данных</span>';
+}
+
+function render(d) {
+  const st = d.ready ? 'ok' : 'warn';
+  $('status').className = 'pill ' + st;
+  $('status').textContent = d.status || '?';
+  $('ready').className = 'pill ' + (d.ready ? 'ok' : 'bad');
+  $('ready').textContent = d.ready ? 'ready' : 'not ready';
+
+  const comps = d.alerts?.components || {};
+  const compKeys = Object.keys(comps);
+  $('components').innerHTML = compKeys.length
+    ? '<table>' + compKeys.map((k) => {
+        const v = comps[k];
+        return `<tr><th>${esc(k)}</th><td><span class="${stateClass(v.state)}">${esc(v.state)}</span> ` +
+               `<span class="muted">${esc(v.detail || '')}</span></td></tr>`;
+      }).join('') + '</table>'
+    : '<span class="muted">монитор ещё не опрашивал</span>';
+
+  $('host').innerHTML = table(d.host);
+  $('counters').innerHTML = table(d.counters);
+  $('audio').innerHTML = table(d.audio);
+
+  const last = d.last;
+  if (!last || !last.enabled) {
+    $('last').innerHTML = '<span class="muted">выключен (LAST_TEXT_ENABLED=false)</span>';
+  } else if (!last.item) {
+    $('last').innerHTML = '<span class="muted">записей нет</span>';
+  } else {
+    $('last').innerHTML = `<pre>${esc(JSON.stringify(last.item, null, 2))}</pre>`;
+  }
+
+  $('config').innerHTML = table(d.config);
+
+  const ev = d.alerts?.last_events || [];
+  $('alerts').innerHTML = ev.length
+    ? ev.slice().reverse().map(e => `<div><span class="muted">${esc(e.ts || e.time || '')}</span> ` +
+        `<span class="${e.event === 'alert' ? 'bad-text' : 'ok-text'}">${esc(e.event)}</span> ` +
+        `${esc(e.component || '')} <span class="muted">${esc(e.detail || '')}</span></div>`).join('')
+    : '<span class="muted">событий нет</span>';
+
+  $('updated').textContent = 'обновлено ' + new Date().toLocaleTimeString();
+}
+
+async function tick() {
+  try {
+    const r = await fetch('/debug', {cache: 'no-store'});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    render(await r.json());
+  } catch (e) {
+    $('status').className = 'pill bad';
+    $('status').textContent = 'нет связи';
+    $('updated').textContent = String(e);
+  }
+}
+tick();
+setInterval(tick, 2000);
+</script>
+</body>
+</html>

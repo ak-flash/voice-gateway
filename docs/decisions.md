@@ -105,6 +105,9 @@
   метаданных), TLS/SSRF-валидация `base_url`/DNS, запрет redirects, стриминг → сегментатор → ранний TTS.
 - **TTS/текстовый сток:** VITS-пайплайн 24→16 кГц/s16le, чанки 100 мс, ducking музыки, `voice_played`
   + таймер-страховка, таймауты/ошибки TTS → cancel + текстовый fallback (`/last` opt-in, HA notify опц.).
+- **Read-only отладка:** `/debug` (JSON) и `/debug/ui` на health-порту — состояние компонент, host/WS,
+  счётчики, ребуфер/AEC/TTS, алерты, маскированный конфиг; без мутаций, форм и текстов фраз.
+  Редактирование конфига/секретов из UI остаётся вне MVP.
 - **Надёжность/наблюдаемость:** `/health`, `/ready`, `/metrics`, SQLite retention/backup, мониторинг
   компонентов host/HA/музыка/LLM с алертами в лог/webhook; оверлей с выключенной отладкой;
   mock HA (`scripts/mock_ha.py`), mock LLM (`scripts/mock_llm.py`), сценарии LLM 10/10/10, soak.

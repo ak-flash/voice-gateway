@@ -40,6 +40,12 @@ cp .env.example .env && chmod 600 .env
 health/metrics — `:8080/health`, `/ready`, `/metrics`, `/last` (opt-in). На `.30` порт 8765 занят
 сервисом AI Панель — для Compose задайте `WS_PUBLISH_PORT=8767` (см. `docs/network-check.md`).
 
+Отладочная страница (read-only): `http://<host>:8080/debug/ui` — состояние host/WS/музыки/LLM,
+счётчики, ребуфер, AEC, TTS-очередь, алерты, последний ответ (если включён `/last`) и маскированный
+конфиг. Данные отдаёт `/debug` (JSON); мутаций, форм и секретов на странице нет. Страница живёт
+на health-порту без отдельной авторизации — держите его в LAN/Tailscale; при `LAST_TEXT_ENABLED=true`
+она показывает последний ответ, как и `/last`.
+
 Агент колонки (кросс-сборка и проверка подключения без PulseAudio):
 ```bash
 cd agent

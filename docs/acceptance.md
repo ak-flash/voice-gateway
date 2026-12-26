@@ -100,7 +100,7 @@
   пароль). Задача 2.1.5 не отмечена.
 
 ## Что проверено локально (2026-12-24, рабочая станция/CI)
-- `python -m pytest server/tests -q`: **134 passed** (Python 3.13, `.venv`, 2026-12-25, 16.8 с),
+- `python -m pytest server/tests -q`: **135 passed** (Python 3.13, `.venv`, 2026-12-26, 16.9 с),
   `python -m compileall -q server scripts` — OK.
   - конфиг/валидация/маскирование секретов; реестр модулей и изоляция ошибок;
   - ребуфер: 50 мс → 800 сэмплов float32, compat 40 мс, переполнение/drop oldest, underrun,
@@ -131,6 +131,9 @@
     (`num_threads`, `llm_pool`, MCP-окружение), двойные кавычки строк (yaml-cpp);
   - журнал SQLite: только метаданные, retention, backup/restore;
   - опасные домены lock/alarm/garage: подтверждение «да»/отмена «нет», без подтверждения HA не вызывается;
+  - read-only отладка `/debug` + `/debug/ui`: статус host/WS/lease, счётчики, ребуфер/AEC/TTS-очередь,
+    алерты, маскирование токенов музыки/LLM/HA и credentials в `base_url`, отсутствие форм/мутаций;
+    живой прогон на mock-host (`/debug` 200 JSON, `/debug/ui` 200 `text/html`);
   - мониторинг: `/health` содержит `alerts` (host/ha/music/llm), переходы ok↔down/degraded и recovery,
     webhook-алерты, периодический запуск/остановка;
   - таймауты HA/TTS: cancel + текстовый fallback, `tts_timeouts_total`; ошибка модели host

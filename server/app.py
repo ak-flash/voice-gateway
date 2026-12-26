@@ -6,6 +6,7 @@ import logging
 import re
 import signal
 import time
+from pathlib import Path
 from typing import Any
 
 from aiohttp import WSMsgType, web
@@ -83,6 +84,23 @@ class Metrics:
             name = k if k.startswith("rebuffer_") else f"rebuffer_{k}"
             lines.append(f"voice_gateway_{name} {v}")
         return "\n".join(lines) + "\n"
+
+
+def _mask_url(url: str) -> str:
+    from urllib.parse import urlsplit, urlunsplit
+
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<invalid>"
+    if parts.username or parts.password:
+        host = parts.hostname or ""
+        if parts.port:
+            host += f":{parts.port}"
+        return urlunsplit((parts.scheme, f"***@{host}", parts.path, "***" if parts.query else "", ""))
+    if parts.query:
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, "***", ""))
+    return url
 
 
 _DANGEROUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -833,6 +851,69 @@ class Gateway:
             return web.json_response({"enabled": True, "item": None})
         return web.json_response({"enabled": True, "item": item})
 
+    def debug_payload(self) -> dict[str, Any]:
+        """Read-only снимок состояния для отладочной страницы (без секретов и текстов фраз)."""
+        cfg = self.config
+        item = self.text_sink.last()
+        ws_open = bool(self._ws is not None and not self._ws.closed)
+        ready = self.ready()
+        return {
+            "status": "ok" if ready else "degraded",
+            "ready": ready,
+            "uptime_s": round(time.time() - self.metrics.started_at, 1),
+            "host": {
+                "mode": cfg.host.mode,
+                "connected": bool(getattr(self.host, "connected", False)),
+                "last_error": self._host_last_error,
+                "ws_client": "connected" if ws_open else "disconnected",
+                "ws_leased": bool(self._ws_leased),
+                "device": self._device,
+                "session_id": self.session_id,
+            },
+            "counters": dict(sorted(self.metrics.counters.items())),
+            "audio": {
+                "aec_enabled": bool(self.enhancer.enabled),
+                "aec_erle_db": round(float(getattr(self.enhancer, "last_erle_db", 0.0)), 2),
+                "duck_level": cfg.audio.duck_level,
+                "rebuffer": self.rebuffer.stats.as_dict(),
+                "rebuffer_buffered_samples": self.rebuffer.buffered_samples(),
+                "tts_pending": len(self._tts_pending),
+                "tts_stream_open": bool(self._tts_stream_open),
+            },
+            "last": {"enabled": bool(cfg.text.last_enabled), "item": item},
+            "config": {
+                "ws": f"{cfg.ws.host}:{cfg.ws.port}",
+                "health": f"{cfg.health.host}:{cfg.health.port}",
+                "log_level": cfg.log_level,
+                "music": {
+                    "enabled": cfg.music.enabled,
+                    "token": mask_secret(cfg.music.token),
+                },
+                "llm": {
+                    "enabled": bool(cfg.llm.enabled),
+                    "model": cfg.llm.model,
+                    "base_url": _mask_url(cfg.llm.base_url),
+                    "api_key": mask_secret(cfg.llm.api_key),
+                    "proxy_set": bool(cfg.llm.proxy),
+                },
+                "tts_timeout_s": cfg.tts.timeout_s,
+                "text": {
+                    "last_enabled": cfg.text.last_enabled,
+                    "ha_notify_enabled": cfg.text.ha_notify_enabled,
+                    "ha_token": mask_secret(cfg.text.ha_token),
+                },
+                "monitor": {"interval_s": cfg.monitor.interval_s, "webhook_set": bool(cfg.monitor.webhook_url)},
+            },
+            "alerts": self.monitor.snapshot(),
+        }
+
+    async def http_debug(self, request: web.Request) -> web.Response:
+        return web.json_response(self.debug_payload(), status=200)
+
+    async def http_debug_ui(self, request: web.Request) -> web.Response:
+        path = Path(__file__).resolve().parent / "web" / "debug.html"
+        return web.Response(text=path.read_text(encoding="utf-8"), content_type="text/html")
+
     def build_app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/ws", self.handle_ws)
@@ -840,6 +921,8 @@ class Gateway:
         app.router.add_get("/ready", self.http_ready)
         app.router.add_get("/metrics", self.http_metrics)
         app.router.add_get("/last", self.http_last)
+        app.router.add_get("/debug", self.http_debug)
+        app.router.add_get("/debug/ui", self.http_debug_ui)
 
         async def _on_startup(_app: web.Application) -> None:
             await self.start()
@@ -864,6 +947,8 @@ async def run_servers(gateway: Gateway) -> None:
         ("/ready", gateway.http_ready),
         ("/metrics", gateway.http_metrics),
         ("/last", gateway.http_last),
+        ("/debug", gateway.http_debug),
+        ("/debug/ui", gateway.http_debug_ui),
     ):
         health_app.router.add_get(path, handler)
     health_runner = web.AppRunner(health_app)

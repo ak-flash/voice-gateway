@@ -1,7 +1,8 @@
 # Приёмка MVP
 
 Статус: выполняется по мере реализации. Дата локальных прогонов: 2026-12-24; дополнено 2026-12-25
-(проверки на `.30`, модели HF, агент, GigaEdge SDK, реальный host-sdk, `virtual_house`).
+(проверки на `.30`, модели HF, агент, GigaEdge SDK, реальный host-sdk, `virtual_house`) и 2026-12-26
+(Docker-образы и полный Compose-стек).
 
 ## Что проверено на `.30` (2026-12-25)
 - **Окружение и сеть (0.1.5)** — `192.168.1.30` (AMD Ryzen 5 4500U, `nproc=4`, 16 ГБ RAM,
@@ -93,11 +94,19 @@
   level-dependent подавление near-end. Порог неустойчив: 0.7× — обрывок «С», 0.8× — wake 0,
   0.9–1.0× — корректный текст; смена `stream_delay_ms` 0/20/60 не помогает. **2.2.6 не отмечена**:
   нужен реальный акустический тракт/колонка и настройка AEC (порог/подавление), а не только gain.
-- **Сборка host в Docker (2.1.5)** — `giga-edge-host/Dockerfile` переведён на multi-stage сборку с
-  SDK, Compose запускает host с `--sdk --models /models --ha-url ...` и `GIGA_EDGE_HA_TOKEN`;
-  `WS_TOKEN=test docker compose config -q` → exit 0. Реальная сборка образа не проверялась:
-  Docker daemon на `.30` недоступен (`/var/run/docker.sock` permission denied, `sudo -n` требует
-  пароль). Задача 2.1.5 не отмечена.
+- **Docker-образы и Compose (2.1.5)** — на `.30` Docker доступен (`paseo` добавлен в группу
+  `docker`). `docker compose build` → `voice-gateway/gateway:local` 691 МБ,
+  `voice-gateway/giga-edge-host:local` 143 МБ; `docker run ... --version` → `0.1.0-sdk`.
+  Полный стек (`models/` ro, `GIGAEDGE_HOST_MODE=ipc`, `virtual_house` как HA):
+  - оба контейнера `healthy`, `/ready` = 200, `/debug` → `host.connected=true`,
+    `alerts.host.state=ok`, `alerts.ha.state=ok`;
+  - WS-текст «включи свет в спальне» → `assistant_reply` «Включил свет в спальне.» (`source=ha`),
+    TTS 82 432 байта, `ha_requests_total=2`, `tts_requests_total=2`;
+  - ресурсы: host ~962 МБ RSS (лимит 2 ГБ), idle CPU ~2.3 %, gateway ~33 МБ.
+  Найден и исправлен баг: gateway не монтировал общий volume `gigaedge-run`, из-за чего IPC не
+  подключался (исправлено в обоих compose). Первая сборка host падала на отсутствии `curl` в stage
+  SDK — добавлен. Вариант `docker-compose.prebuilt.yml` проверен отдельно: gateway в mock-режиме,
+  `/health` 200, WS 40×50 мс. Задача 2.1.5 отмечена.
 
 ## Что проверено локально (2026-12-24, рабочая станция/CI)
 - `python -m pytest server/tests -q`: **135 passed** (Python 3.13, `.venv`, 2026-12-26, 16.9 с),
@@ -157,7 +166,8 @@
   с `.30` не проверялись.
 - Vosk реальная модель `vosk-model-small-ru-0.22` (`vosk==0.3.45`): `tests/data` (4 синтетических
   WAV без речи) — latency 0.24–0.46 с, RTF 0.13–0.46; синтетический речевой корпус — см. выше.
-- `WS_TOKEN=test docker compose config` — exit 0; `docker compose up`/сборка образов не запускались.
+- Docker: `WS_TOKEN=test docker compose config` и `docker compose -f docker-compose.prebuilt.yml
+  config` — exit 0; образ gateway и prebuilt-стек проверены в mock-режиме (health, `/debug/ui`, WS).
 
 ## Что не проверено (нужны доступы/железо)
 - Реальный HA-токен, `/api/mcp/assist`, `tools/list`, exposed Assist-сущности (0.1.2–0.1.3),
@@ -169,7 +179,6 @@
   через колонку и микрофон (2.2.7),
   `voice_played`→`reply_played`/`suppress_wake_on_reply` (2.2.9); в 4.1.4 остались ducking/AEC
   при живой музыке и возврат `voice_played` (стыки фраз и задержка первого чанка проверены).
-- Реальная сборка Docker-образа host (2.1.5) — docker daemon недоступен.
 - Подключение колонки и поток с `.30`, 24-часовой smoke и 24/7 нагрузка (1.1.5, 5.2.1–5.2.3),
   SLO на реальных замерах (5.2.5).
 - Реальный API Яндекс Музыки и LLM→streaming→TTS (3.4.2) с живыми ключами.

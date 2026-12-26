@@ -80,8 +80,10 @@
   `voice_played`/ошибке TTS; агент применяет плавный ramp 180 мс.
 - Тесты: 79 pytest (включая компиляцию и IPC-тест C++ host через g++), 41 фраза корпуса;
   CI `.github/workflows/ci.yml` (pytest + отдельный job сборки host).
-- Compose/Dockerfile/Makefile подготовлены, `docker compose config` валиден; запуск контейнеров
-  не проверялся (нет docker daemon на рабочей станции).
+- Docker: multi-stage образы `gateway` (691 МБ) и `giga-edge-host` (143 МБ) собраны на `.30`;
+  полный Compose-стек с `models/` ro и `virtual_house` проверен (IPC, HA MCP, TTS, health/debug).
+  Основной путь — `docker compose`; `docker-compose.prebuilt.yml` — для Dockge/Portainer/другого
+  хоста, оркестратор не обязателен.
 - Оверлей сохраняет ранее заполненный `current_room` при повторном применении (тест).
 - Vosk baseline: провайдер/хост/CLI/конфиг (`GIGAEDGE_HOST_MODE=vosk`, `VOSK_MODEL_DIR`,
   `VOSK_WAKE_WORDS`), 9 тестов (fake Vosk, включая E2E WS и WER); реальная модель

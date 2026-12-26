@@ -91,6 +91,7 @@ services:
     volumes:
       - ${MODELS_DIR:-./models}:/models:ro
       - ${DATA_DIR:-./data}:/data
+      - gigaedge-run:/run/voice-gateway
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
       interval: 30s

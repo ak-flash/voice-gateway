@@ -101,8 +101,9 @@ unless-stopped, healthcheck и ротация json-логов). Образы и�
 `voice-gateway/gateway:local` и `voice-gateway/giga-edge-host:local`.
 Универсальный деплой (обычный Compose, без оркестратора) — `deploy/README.md`: конфиг, модели,
 сборка, проверка, обновление. Вариант «только образы» для Dockge/Portainer/другого хоста —
-`docker-compose.prebuilt.yml`. Docker daemon на `.30` доступен; `docker compose config` валиден
-для обоих compose-файлов.
+`docker-compose.prebuilt.yml`. На `.30` собраны и проверены оба образа (`gateway` 691 МБ,
+`giga-edge-host` 143 МБ), полный стек работает с `models/` ro и `virtual_house`; `docker compose
+config` валиден для обоих файлов.
 
 ## Секреты и настройки
 - `.env` — права `0600`, вне git/образов; `.env.example` — только заглушки. `WS_TOKEN` обязателен

@@ -361,8 +361,9 @@ SLO записаны, `docker compose up` поднимает gateway с `/health
 - [x] 2.1.2 Проверить запуск демо `offline_assistant_demo` без микрофона (`--text`, `--wav`) на виртуальном HA/реальном HA.
 - [x] 2.1.3 Создать в репозитории `giga-edge-host/` (CMake-проект, `main.cpp`): загрузка `meta.json`/частей, `EnsureNodesRegistered`, capabilities MCP/personalization.
 - [x] 2.1.4 Реализовать IPC-сервер (Unix socket): handshake/version, приём 50-мс аудиочанков, текстовых запросов, отмена; отправка событий/текста/аудио.
-- [ ] 2.1.5 Реализовать сборку host в Docker-образе (multi-stage) и запуск в Compose с томом `models/`
-  (Dockerfile, Compose и вариант «только образы» готовы; сборка/запуск ждут доступа к `/var/run/docker.sock`).
+- [x] 2.1.5 Реализовать сборку host в Docker-образе (multi-stage) и запуск в Compose с томом `models/`
+  (образы `gateway`/`giga-edge-host` собраны, полный стек проверен с `virtual_house`; есть вариант
+  «только образы» `docker-compose.prebuilt.yml`).
 - [x] 2.1.6 Автотесты IPC: валидный поток, отмена, перезапуск host, таймауты, ошибки моделей.
 
 **2.2. Граф распознавания (wake word → EOU → ASR)**

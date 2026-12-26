@@ -9,7 +9,7 @@
 - `gcc`/`g++`: 15.2.0 — OK; `cmake`: 4.5.1 (`.venv/bin/cmake`); `node`: v24.10.0.
 - `go`: в системе отсутствует; временно установлен Go 1.24.0 в `/tmp/opencode/go`: `go vet ./...`,
   `go test ./...` — OK, собраны `agent-amd64`/`agent-arm64` (`CGO_ENABLED=0`). Подключение к колонке не проверялось.
-- `docker`: CLI и плагин compose присутствуют (`docker compose config` — OK), daemon недоступен.
+- `docker`: CLI и compose присутствуют; daemon доступен после добавления `paseo` в группу `docker`.
 - Свободно на диске: ~52 ГБ — OK.
 
 ## Фактическая сборка SDK (`offline_assistant`, linux_x86_64) на `.30`
@@ -76,11 +76,11 @@ MCP-окружением для graph B. Это нужно, потому что 
 40×50 мс аудио → `session_event REPLY`; дочерних `arecord` нет. Замеры производительности и A/B
 голосов — `docs/perf.md`; WER/EOU/ASR — `docs/asr-benchmark.md` и `docs/acceptance.md`.
 
-Docker-образ `giga-edge-host/Dockerfile` переведён на multi-stage сборку с SDK (GCC 13/Ubuntu 24.04)
-и `--sdk --models /models`, Compose передаёт `--ha-url` и `GIGA_EDGE_HA_TOKEN`. На `.30` Docker daemon
-есть, но CLI под `paseo` не имеет доступа к `/var/run/docker.sock` (нужна группа `docker`/sudo),
-поэтому реальная сборка образов ещё не проверялась; `docker compose config` валиден. Порядок сборки
-и запуска (Compose, готовые образы, Dockge/Portainer) — `deploy/README.md`.
+Docker-образ `giga-edge-host/Dockerfile` — multi-stage сборка с SDK (GCC 13/Ubuntu 24.04) и
+`--sdk --models /models`; Compose передаёт `--ha-url` и `GIGA_EDGE_HA_TOKEN`. Проверено 2026-12-26
+на `.30`: образы `gateway` (691 МБ) и `giga-edge-host` (143 МБ) собраны, `--version` → `0.1.0-sdk`,
+полный стек с `models/` ro и `virtual_house` проходит IPC/HA/TTS. В stage SDK нужен `curl` (добавлен
+в Dockerfile). Порядок сборки и запуска (Compose, готовые образы, Dockge/Portainer) — `deploy/README.md`.
 Сборка под GCC 15 требует точечных обходов:
 - в `build_linux_x86_64/dependencies/onnxruntime-prefix/src/onnxruntime-build/**/flags.make`
   заменить `-Werror` на `-Werror -Wno-error` (dangling-pointer в `allocation_planner.cc:1504`);

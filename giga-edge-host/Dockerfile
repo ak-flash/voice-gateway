@@ -8,7 +8,8 @@ FROM ubuntu:24.04 AS sdk
 ARG GIGAEDGE_SDK_COMMIT
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential cmake git ca-certificates python3 perl pkg-config \
+    build-essential cmake git ca-certificates curl unzip xz-utils \
+    python3 perl pkg-config \
     && rm -rf /var/lib/apt/lists/*
 RUN git clone https://github.com/salute-developers/giga-edge-sdk.git /opt/giga-edge-sdk \
     && cd /opt/giga-edge-sdk \
@@ -40,5 +41,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=host /src/giga-edge-host/build/giga-edge-host /usr/local/bin/giga-edge-host
 RUN mkdir -p /run/voice-gateway
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+  CMD test -S /run/voice-gateway/gigaedge.sock || exit 1
 ENTRYPOINT ["/usr/local/bin/giga-edge-host"]
 CMD ["--sdk", "--models", "/models", "--socket", "/run/voice-gateway/gigaedge.sock"]

@@ -22,6 +22,15 @@ jobs:
       - name: Pytest
         run: python -m pytest server/tests -q
 
+  compose-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate compose files
+        run: |
+          WS_TOKEN=test docker compose config -q
+          WS_TOKEN=test docker compose -f docker-compose.prebuilt.yml config -q
+
   host-build:
     runs-on: ubuntu-latest
     steps:

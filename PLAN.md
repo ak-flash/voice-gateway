@@ -176,7 +176,7 @@ HA-текст напрямую (не `debug_text`), чтобы не дублир
 | Транспорт | WS, PCM s16le 16 кГц моно, **50 мс** (800 сэмплов) | совпадает с тиком графа; ребуфер только для старого 40 мс агента |
 | IPC gateway↔host | Unix socket, JSON + бинарные кадры | без сетевого порта, просто тестировать |
 | Хранение | SQLite + JSONL | метаданные, без сырого аудио |
-| Оркестрация | Docker Compose (Dockge) | уже есть на `.30` |
+| Оркестрация | Docker Compose; Dockge/Portainer — опционально | уже есть на `.30` |
 | Наблюдаемость | `/health`, `/ready`, `/metrics`, `/debug/ui` (read-only), логи | минимум для эксплуатации |
 
 Почему не оставлять Vosk/Piper: GigaEdge уже даёт готовый граф wake word → ASR → EOU → HA MCP → TTS
@@ -362,7 +362,7 @@ SLO записаны, `docker compose up` поднимает gateway с `/health
 - [x] 2.1.3 Создать в репозитории `giga-edge-host/` (CMake-проект, `main.cpp`): загрузка `meta.json`/частей, `EnsureNodesRegistered`, capabilities MCP/personalization.
 - [x] 2.1.4 Реализовать IPC-сервер (Unix socket): handshake/version, приём 50-мс аудиочанков, текстовых запросов, отмена; отправка событий/текста/аудио.
 - [ ] 2.1.5 Реализовать сборку host в Docker-образе (multi-stage) и запуск в Compose с томом `models/`
-  (Dockerfile, Compose и Dockge-стек готовы; сборка/запуск ждут доступа к `/var/run/docker.sock`).
+  (Dockerfile, Compose и вариант «только образы» готовы; сборка/запуск ждут доступа к `/var/run/docker.sock`).
 - [x] 2.1.6 Автотесты IPC: валидный поток, отмена, перезапуск host, таймауты, ошибки моделей.
 
 **2.2. Граф распознавания (wake word → EOU → ASR)**

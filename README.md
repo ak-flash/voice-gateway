@@ -99,9 +99,10 @@ curl -s http://127.0.0.1:8080/health
 `GIGAEDGE_HA_TOKEN`, общий volume `gigaedge-run` для Unix socket, лимиты CPU/RAM, restart
 unless-stopped, healthcheck и ротация json-логов). Образы имеют фиксированные имена
 `voice-gateway/gateway:local` и `voice-gateway/giga-edge-host:local`.
-Для деплоя через Dockge — `deploy/dockge/`: готовый compose только с `image:`, env-шаблон и порядок
-обновления. Docker daemon на `.30` доступен, но CLI под `paseo` требует группы `docker`/sudo —
-сборка образов проверяется после выдачи доступа; `docker compose config` валиден для обоих файлов.
+Универсальный деплой (обычный Compose, без оркестратора) — `deploy/README.md`: конфиг, модели,
+сборка, проверка, обновление. Вариант «только образы» для Dockge/Portainer/другого хоста —
+`docker-compose.prebuilt.yml`. Docker daemon на `.30` доступен; `docker compose config` валиден
+для обоих compose-файлов.
 
 ## Секреты и настройки
 - `.env` — права `0600`, вне git/образов; `.env.example` — только заглушки. `WS_TOKEN` обязателен

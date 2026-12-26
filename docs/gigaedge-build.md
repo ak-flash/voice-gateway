@@ -80,7 +80,7 @@ Docker-образ `giga-edge-host/Dockerfile` переведён на multi-stag
 и `--sdk --models /models`, Compose передаёт `--ha-url` и `GIGA_EDGE_HA_TOKEN`. На `.30` Docker daemon
 есть, но CLI под `paseo` не имеет доступа к `/var/run/docker.sock` (нужна группа `docker`/sudo),
 поэтому реальная сборка образов ещё не проверялась; `docker compose config` валиден. Порядок сборки
-и запуска через Dockge — `deploy/dockge/README.md`.
+и запуска (Compose, готовые образы, Dockge/Portainer) — `deploy/README.md`.
 Сборка под GCC 15 требует точечных обходов:
 - в `build_linux_x86_64/dependencies/onnxruntime-prefix/src/onnxruntime-build/**/flags.make`
   заменить `-Werror` на `-Werror -Wno-error` (dangling-pointer в `allocation_planner.cc:1504`);

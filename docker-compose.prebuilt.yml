@@ -1,14 +1,19 @@
-# Стек для Dockge: только готовые образы, без build-контекста.
-# Образы собираются на хосте из этого репозитория:
-#   docker compose build
-# Затем compose и .env копируются в Dockge (stack voice-assistant).
-# Обновление: git pull -> docker compose build -> Restart стека в Dockge.
+# Универсальный вариант «только образы»: без build-контекста.
+# Подходит для Dockge, Portainer, другого хоста, systemd/docker compose.
+#
+# 1) Соберите образы из корня репозитория:
+#      docker compose build
+#    или используйте образы из registry: GATEWAY_IMAGE/GIGAEDGE_HOST_IMAGE.
+# 2) Запустите:
+#      docker compose -f docker-compose.prebuilt.yml --env-file .env up -d
+#
+# MODELS_DIR/DATA_DIR по умолчанию относительны корню репозитория; для Dockge/Portainer
+# и запуска из другого каталога задавайте абсолютные пути в env.
 name: voice-assistant
 
 services:
   giga-edge-host:
     image: ${GIGAEDGE_HOST_IMAGE:-voice-gateway/giga-edge-host:local}
-    pull_policy: never
     restart: unless-stopped
     init: true
     command:
@@ -23,7 +28,7 @@ services:
       GIGA_EDGE_HA_TOKEN: ${GIGAEDGE_HA_TOKEN:-}
       NO_PROXY: ${NO_PROXY:-127.0.0.1,localhost,192.168.0.0/16,100.64.0.0/10}
     volumes:
-      - ${VOICE_GATEWAY_MODELS:-/home/paseo/workspace/voice-assistant/models}:/models:ro
+      - ${MODELS_DIR:-./models}:/models:ro
       - gigaedge-run:/run/voice-gateway
     healthcheck:
       test: ["CMD-SHELL", "test -S /run/voice-gateway/gigaedge.sock"]
@@ -45,7 +50,6 @@ services:
 
   gateway:
     image: ${GATEWAY_IMAGE:-voice-gateway/gateway:local}
-    pull_policy: never
     restart: unless-stopped
     init: true
     depends_on:
@@ -82,11 +86,11 @@ services:
       DATA_DIR: /data
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
-      - "${WS_PUBLISH_PORT:-8767}:8765"
+      - "${WS_PUBLISH_PORT:-8765}:8765"
       - "${HEALTH_PUBLISH_PORT:-8080}:8080"
     volumes:
-      - ${VOICE_GATEWAY_MODELS:-/home/paseo/workspace/voice-assistant/models}:/models:ro
-      - ${VOICE_GATEWAY_DATA:-/home/paseo/workspace/voice-assistant/data}:/data
+      - ${MODELS_DIR:-./models}:/models:ro
+      - ${DATA_DIR:-./data}:/data
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
       interval: 30s

@@ -1,3 +1,7 @@
+# Универсальный стек: сборка из исходников и запуск.
+#   docker compose build && docker compose up -d
+# Только готовые образы / Dockge / Portainer / другой хост: docker-compose.prebuilt.yml.
+# Документация: deploy/README.md
 name: voice-assistant
 
 services:
@@ -84,7 +88,7 @@ services:
       - "${HEALTH_PUBLISH_PORT:-8080}:8080"
     volumes:
       - ${MODELS_DIR:-./models}:/models:ro
-      - ${DATA_HOST_DIR:-./data}:/data
+      - ${DATA_DIR:-./data}:/data
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
       interval: 30s

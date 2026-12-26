@@ -77,8 +77,10 @@ MCP-окружением для graph B. Это нужно, потому что 
 голосов — `docs/perf.md`; WER/EOU/ASR — `docs/asr-benchmark.md` и `docs/acceptance.md`.
 
 Docker-образ `giga-edge-host/Dockerfile` переведён на multi-stage сборку с SDK (GCC 13/Ubuntu 24.04)
-и `--sdk --models /models`, Compose передаёт `--ha-url` и `GIGA_EDGE_HA_TOKEN`; реальная сборка
-образа не проверялась — на `.30` недоступен Docker daemon (`docker compose config` валиден).
+и `--sdk --models /models`, Compose передаёт `--ha-url` и `GIGA_EDGE_HA_TOKEN`. На `.30` Docker daemon
+есть, но CLI под `paseo` не имеет доступа к `/var/run/docker.sock` (нужна группа `docker`/sudo),
+поэтому реальная сборка образов ещё не проверялась; `docker compose config` валиден. Порядок сборки
+и запуска через Dockge — `deploy/dockge/README.md`.
 Сборка под GCC 15 требует точечных обходов:
 - в `build_linux_x86_64/dependencies/onnxruntime-prefix/src/onnxruntime-build/**/flags.make`
   заменить `-Werror` на `-Werror -Wno-error` (dangling-pointer в `allocation_planner.cc:1504`);

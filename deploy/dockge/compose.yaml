@@ -1,0 +1,109 @@
+# Стек для Dockge: только готовые образы, без build-контекста.
+# Образы собираются на хосте из этого репозитория:
+#   docker compose build
+# Затем compose и .env копируются в Dockge (stack voice-assistant).
+# Обновление: git pull -> docker compose build -> Restart стека в Dockge.
+name: voice-assistant
+
+services:
+  giga-edge-host:
+    image: ${GIGAEDGE_HOST_IMAGE:-voice-gateway/giga-edge-host:local}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    command:
+      - "--sdk"
+      - "--models"
+      - "/models"
+      - "--socket"
+      - "/run/voice-gateway/gigaedge.sock"
+      - "--ha-url"
+      - "${GIGAEDGE_HA_URL:-http://192.168.1.33:8123/api/mcp/assist}"
+    environment:
+      GIGA_EDGE_HA_TOKEN: ${GIGAEDGE_HA_TOKEN:-}
+      NO_PROXY: ${NO_PROXY:-127.0.0.1,localhost,192.168.0.0/16,100.64.0.0/10}
+    volumes:
+      - ${VOICE_GATEWAY_MODELS:-/home/paseo/workspace/voice-assistant/models}:/models:ro
+      - gigaedge-run:/run/voice-gateway
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/voice-gateway/gigaedge.sock"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "3.0"
+          memory: 2g
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  gateway:
+    image: ${GATEWAY_IMAGE:-voice-gateway/gateway:local}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    depends_on:
+      - giga-edge-host
+    environment:
+      WS_TOKEN: ${WS_TOKEN:?set WS_TOKEN in .env}
+      WS_HOST: 0.0.0.0
+      WS_PORT: "8765"
+      WS_COMPAT_40MS: ${WS_COMPAT_40MS:-true}
+      HEALTH_HOST: 0.0.0.0
+      HEALTH_PORT: "8080"
+      GIGAEDGE_HOST_MODE: ${GIGAEDGE_HOST_MODE:-ipc}
+      GIGAEDGE_HOST_SOCKET: /run/voice-gateway/gigaedge.sock
+      GIGAEDGE_STARTUP_TIMEOUT_S: ${GIGAEDGE_STARTUP_TIMEOUT_S:-30}
+      AEC_ENABLED: ${AEC_ENABLED:-false}
+      MUSIC_ENABLED: ${MUSIC_ENABLED:-true}
+      YANDEX_MUSIC_TOKEN: ${YANDEX_MUSIC_TOKEN:-}
+      LLM_ENABLED: ${LLM_ENABLED:-false}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-20}
+      LLM_FALLBACK: ${LLM_FALLBACK:-general}
+      LLM_ALLOW_INSECURE_HTTP: ${LLM_ALLOW_INSECURE_HTTP:-false}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-127.0.0.1,localhost,192.168.0.0/16,100.64.0.0/10}
+      TTS_TIMEOUT_S: ${TTS_TIMEOUT_S:-15}
+      MONITOR_INTERVAL_S: ${MONITOR_INTERVAL_S:-30}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      LAST_TEXT_ENABLED: ${LAST_TEXT_ENABLED:-false}
+      HA_NOTIFY_ENABLED: ${HA_NOTIFY_ENABLED:-false}
+      HA_URL: ${HA_URL:-}
+      HA_TOKEN: ${HA_TOKEN:-}
+      DATA_DIR: /data
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "${WS_PUBLISH_PORT:-8767}:8765"
+      - "${HEALTH_PUBLISH_PORT:-8080}:8080"
+    volumes:
+      - ${VOICE_GATEWAY_MODELS:-/home/paseo/workspace/voice-assistant/models}:/models:ro
+      - ${VOICE_GATEWAY_DATA:-/home/paseo/workspace/voice-assistant/data}:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "3.5"
+          memory: 3g
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  gigaedge-run:

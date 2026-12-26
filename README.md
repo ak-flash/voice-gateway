@@ -89,15 +89,19 @@ unzip -q /tmp/vosk-model-small-ru-0.22.zip -d models/
 ## Docker Compose на `.30`
 ```bash
 cp .env.example .env && chmod 600 .env   # WS_TOKEN, YANDEX_MUSIC_TOKEN, OPENAI_API_KEY, HA_TOKEN/HA_URL
-docker compose up -d --build
+docker compose build
+docker compose up -d
 docker compose ps
 curl -s http://127.0.0.1:8080/health
 ```
-Сервисы: `gateway` (порты 8765/8080, тома `models/` ro и `data/`), `giga-edge-host` (multi-stage образ
-с реальным GigaEdge SDK, `--sdk --models /models`, `GIGAEDGE_HA_TOKEN`, общий volume `gigaedge-run` для
-Unix socket, лимиты CPU/RAM, restart unless-stopped, healthcheck и ротация json-логов). Образ host
-на `.30` не собирался из-за недоступного Docker daemon; `docker compose config` валиден, а бинарник
-host-sdk проверен на реальных моделях (см. `docs/acceptance.md`).
+Сервисы: `gateway` (порты `WS_PUBLISH_PORT`/`HEALTH_PUBLISH_PORT`, тома `models/` ro и `data/`),
+`giga-edge-host` (multi-stage образ с реальным GigaEdge SDK, `--sdk --models /models`,
+`GIGAEDGE_HA_TOKEN`, общий volume `gigaedge-run` для Unix socket, лимиты CPU/RAM, restart
+unless-stopped, healthcheck и ротация json-логов). Образы имеют фиксированные имена
+`voice-gateway/gateway:local` и `voice-gateway/giga-edge-host:local`.
+Для деплоя через Dockge — `deploy/dockge/`: готовый compose только с `image:`, env-шаблон и порядок
+обновления. Docker daemon на `.30` доступен, но CLI под `paseo` требует группы `docker`/sudo —
+сборка образов проверяется после выдачи доступа; `docker compose config` валиден для обоих файлов.
 
 ## Секреты и настройки
 - `.env` — права `0600`, вне git/образов; `.env.example` — только заглушки. `WS_TOKEN` обязателен
